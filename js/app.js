@@ -2,6 +2,7 @@ import {
   Position, STARTPOS, SENTE, GOTE, HAND_ORDER, PIECE_CHAR, colorOf, typeOf,
   moveToUsi, usiToMove, moveToJa, sameMove, KAN,
 } from './shogi.js';
+import { pvFutile, capturesDrop } from './mate.js';
 import { parseGameText, toKif, decodeBytes } from './kif.js';
 import { Engine } from './engine.js';
 import { AiPlayer, LEVELS, STRATEGIES, CASTLES, castleFits } from './ai.js';
@@ -1649,25 +1650,53 @@ async function answerMate(mv) {
   if (state.practice !== pr) return;
   const l = res && res.lines[0];
   const used = state.game.moves.length; // ここまでの手数（攻め方の手を含む）
+  const attacker = 1 - after.turn;
+  if (!(l && l.mate != null && l.mate < 0)) { finishMate(false, '詰みがなくなりました'); return; }
+  let reply = res.bestmove ? usiToMove(res.bestmove) : null;
   // 受ける側から見て負けの詰みがあり、残りの手数に収まっていれば正しい手
-  const ok = l && l.mate != null && l.mate < 0 && used + Math.abs(l.mate) <= it.mateIn;
-  if (!ok) {
-    finishMate(false, l && l.mate != null && l.mate < 0 ? 'まだ詰みますが、手数が長くなりました' : '詰みがなくなりました');
-    return;
+  if (used + Math.abs(l.mate) > it.mateIn) {
+    // エンジンの手数では長い。無駄合い（打った合駒をすぐ取られるだけの手）を除いて数え直す
+    const r = await mateWithoutFutile(after, attacker, pr);
+    if (!r) return; // 問題を終えた・切り替えた
+    if (r.escape) { finishMate(false, '詰みがなくなりました'); return; }
+    if (!r.reply) { finishMate(true, '詰みました！（残る受けは無駄合いだけです）'); return; }
+    if (used + r.left > it.mateIn) { finishMate(false, 'まだ詰みますが、手数が長くなりました'); return; }
+    reply = r.reply;
   }
   // 受け方の応手
   await new Promise((r) => setTimeout(r, 400));
   if (state.practice !== pr) return;
-  const reply = usiToMove(res.bestmove);
   if (!after.isLegal(reply)) { finishMate(false, '判定できませんでした'); return; }
   sound();
   state.game.moves.push({ move: reply, comment: '' });
   state.cursor = state.game.moves.length;
   pr.phase = 'ask';
   update();
-  const left = it.mateIn - state.game.moves.length;
-  $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${left}手）`;
+  const rest = it.mateIn - state.game.moves.length;
+  $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${rest}手）`;
   renderCandidates([], '続けて指してください');
+}
+
+// 受け方の手を1つずつ読み、無駄合いを除いた残りの手数がいちばん長い受けを選ぶ
+// 返り値：{ left, reply }。無駄合いしか受けがなければ reply は null（詰み）。逃れる受けがあれば { escape: true }。途中で問題が変わったら null
+async function mateWithoutFutile(after, attacker, pr) {
+  renderCandidates([], '判定しています…（合駒を調べています）');
+  let best = null;
+  for (const d of after.legalMoves()) {
+    const p2 = after.clone();
+    p2.applyMove(d);
+    let r2 = await engine.searchOnce({ sfen: p2.toSfen(), multipv: 1, go: 'go movetime 600' });
+    if (state.practice !== pr) return null;
+    // 短い時間で詰みが見つからなければ、長めに読み直してから「逃れ」とする
+    if (!(r2 && r2.lines[0] && r2.lines[0].mate > 0)) r2 = await engine.searchOnce({ sfen: p2.toSfen(), multipv: 1, go: 'go movetime 2500' });
+    if (state.practice !== pr) return null;
+    const l2 = r2 && r2.lines[0];
+    if (!(l2 && l2.mate != null && l2.mate > 0)) return { escape: true };
+    if (capturesDrop(d, l2.pv)) continue; // 無駄合い：受けの手と見なさない
+    const e = 1 + l2.mate - 2 * pvFutile(p2, l2.pv, attacker);
+    if (!best || e > best.left) best = { left: e, reply: d };
+  }
+  return best || { left: 0, reply: null };
 }
 
 async function finishMate(ok, msg) {
@@ -2859,7 +2888,7 @@ function handleBack() {
 }
 
 async function main() {
-  if (new URLSearchParams(location.search).has('debug')) self.__shogiState = state; // 動作確認用
+  if (new URLSearchParams(location.search).has('debug')) { self.__shogiState = state; self.__engine = engine; self.__playMove = playMove; } // 動作確認用
   checkEmbedded();
   unlockAudio();
   restore();
