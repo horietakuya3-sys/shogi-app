@@ -1433,6 +1433,7 @@ function beginPractice(queue, type) {
 function retryPractice() {
   if (state.practice && state.practice.type === 'joseki') { josekiRetry(); return; }
   const pr = state.practice;
+  if (pr && pr.phase === 'explore') josekiExploreEnd();
   if (!pr || pr.phase !== 'done') return;
   pr.idx--;
   pr.retry = true;
@@ -1526,6 +1527,8 @@ function nextPractice() {
   $('btnPracticeShow').classList.remove('hidden');
   $('btnPracticeNext').classList.add('hidden');
   $('btnPracticeRetry').classList.add('hidden');
+  $('btnPracticeExplore').classList.add('hidden');
+  pr.beforeExplore = null;
   renderCandidates([], `${pos.turn === SENTE ? '☗先手' : '☖後手'}の番です。盤上で指してください` + (retry ? '（やり直し）' : ''));
   update();
 }
@@ -1598,6 +1601,8 @@ async function answerPractice(mv) {
   $('practiceInfo').textContent = `復習 ${pr.idx + 1}/${pr.queue.length}　${head}`;
   $('btnPracticeNext').classList.remove('hidden');
   $('btnPracticeRetry').classList.remove('hidden');
+  $('btnPracticeExplore').classList.remove('hidden');
+  $('btnPracticeExplore').textContent = '検討';
   pr.wrong = !ok;
   pr.lines = lines;
   // 不正解のときは答え（最善手・候補手）を出さない。「答えを見る」で出す
@@ -1713,6 +1718,8 @@ async function finishMate(ok, msg) {
   $('btnPracticeShow').classList.add('hidden');
   $('btnPracticeNext').classList.remove('hidden');
   $('btnPracticeRetry').classList.remove('hidden');
+  $('btnPracticeExplore').classList.remove('hidden');
+  $('btnPracticeExplore').textContent = '検討';
   renderCandidates([], ok ? `正解手順の一例: ${sol}` : '「もう一度」で同じ問題をやり直せます');
 }
 
@@ -1743,6 +1750,8 @@ async function revealPractice() {
   $('btnPracticeShow').classList.add('hidden');
   $('btnPracticeNext').classList.remove('hidden');
   $('btnPracticeRetry').classList.remove('hidden');
+  $('btnPracticeExplore').classList.remove('hidden');
+  $('btnPracticeExplore').textContent = '検討';
   revealCandidates(pos, lines);
 }
 
@@ -2331,6 +2340,7 @@ function josekiExplore() {
   if (pr.phase === 'explore') { josekiExploreEnd(); return; }
   pr.beforeExplore = {
     phase: pr.phase, info: $('practiceInfo').textContent, game: state.game, cursor: state.cursor,
+    cands: $('candidates').innerHTML, candidates: state.candidates,
     show: ['btnPracticeShow', 'btnPracticeRetry', 'btnPracticeNext'].filter((id) => !$(id).classList.contains('hidden')),
   };
   state.game = { ...state.game, moves: state.game.moves.slice(0, state.cursor) };
@@ -2342,7 +2352,8 @@ function josekiExplore() {
   $('btnEngine').classList.add('on');
   for (const id of ['btnPracticeShow', 'btnPracticeRetry', 'btnPracticeNext']) $(id).classList.add('hidden');
   $('btnPracticeExplore').textContent = '問題に戻る';
-  $('practiceInfo').textContent = `${josekiHead()}　検討中：両方の手を自由に指せます。◀▶で戻ったり進んだりでき、候補手と評価値が出ます`;
+  const head = pr.type === 'joseki' ? josekiHead() : `${PTYPE[ptype(pr.item)]} ${pr.idx + 1}/${pr.queue.length}`;
+  $('practiceInfo').textContent = `${head}　検討中：両方の手を自由に指せます。◀▶で戻ったり進んだりでき、候補手と評価値が出ます`;
   update();
   requestAnalysis();
 }
@@ -2363,7 +2374,12 @@ function josekiExploreEnd() {
   for (const id of ['btnPracticeShow', 'btnPracticeRetry', 'btnPracticeNext']) $(id).classList.toggle('hidden', !b.show.includes(id));
   $('btnPracticeExplore').textContent = '検討';
   update();
-  if (pr.lines && pr.lastOk) revealCandidates(josekiPos(pr.k), pr.lines.slice(0, 3));
+  if (pr.type !== 'joseki') {
+    // 問題を解く：検討の前の候補手の欄と矢印をそのまま戻す（不正解なら答えは隠したまま）
+    $('candidates').innerHTML = b.cands;
+    state.candidates = b.candidates || [];
+    renderArrows();
+  } else if (pr.lines && pr.lastOk) revealCandidates(josekiPos(pr.k), pr.lines.slice(0, 3));
   else renderCandidates([], '答えを見るか、もう一度指してください');
 }
 
@@ -2425,6 +2441,7 @@ async function josekiShow() {
 
 function endPractice() {
   if (state.mode !== 'practice') return;
+  if (exploring() && state.practice.beforeExplore) josekiExploreEnd(); // 検討でつけた解析を元に戻す
   setTimeout(askPendingUpdate, 500);
   state.practice = null;
   state.mode = 'study';
