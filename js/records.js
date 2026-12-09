@@ -190,7 +190,15 @@ export function buildProblems(game, review, mySide) {
   if (review.marks && mySide != null) {
     review.marks.forEach((m, i) => {
       if (!m || !m.kind || m.side !== mySide || !m.best) return;
-      const b = base(i - 1, { type: 'mistake', best: m.best, played: moveToUsi(game.moves[i - 1].move), kind: m.kind, note: m.note || '' });
+      // 悪手を指す前から手番側がはっきり不利（-300以下、詰まされる）なら、やり直しの問題にしない
+      const r0 = review.results[i - 1];
+      let cp;
+      if (r0 && r0.score) {
+        const me0 = forSide(r0.score, pos[i - 1].turn);
+        cp = me0.mate != null ? (me0.mate > 0 ? 99999 : -99999) : me0.cp;
+        if (cp <= NEXT_MIN_CP) return;
+      }
+      const b = base(i - 1, { type: 'mistake', best: m.best, played: moveToUsi(game.moves[i - 1].move), kind: m.kind, note: m.note || '', cp });
       b.id = b.sfen + '|' + m.best;
       out.push(b);
     });
@@ -240,7 +248,10 @@ export function sideEvals(game, results) {
   let p = new Position(game.startSfen);
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
-    if (r && r.score && r.score.mate == null) out.set(p.toSfen(), forSide(r.score, p.turn).cp);
+    if (r && r.score) {
+      const me = forSide(r.score, p.turn);
+      out.set(p.toSfen(), me.mate != null ? (me.mate > 0 ? 99999 : -99999) : me.cp);
+    }
     if (i < game.moves.length) { p = p.clone(); p.applyMove(game.moves[i].move); }
   }
   return out;

@@ -1366,9 +1366,9 @@ async function backfillProblems() {
       await putGame(g);
     }
   } catch (e) { console.error(e); }
-  // 前に作った次の一手のうち、手番側がはっきり不利な局面（-300以下）のものを消す（v39より前の問題のため）
+  // 前に作った次の一手・悪手のやり直しのうち、手番側がはっきり不利な局面（-300以下）のものを消す（次の一手はv39、やり直しはv58より前の問題のため）
   try {
-    const nexts = (await getAllProblems()).filter((x) => x.type === 'next' && x.cp == null);
+    const nexts = (await getAllProblems()).filter((x) => (x.type === 'next' || ptype(x) === 'mistake') && x.cp == null);
     if (nexts.length) {
       const ev = new Map();
       for (const g of await getAllGames()) {
@@ -1506,8 +1506,8 @@ function nextPractice() {
   } else {
     // 判定用の解析を先に始めておく
     pr.judge = judgeSearch(it.sfen, 5, 'go movetime 2000');
-    // 次の一手で、手番側がはっきり不利な局面（-300以下）だとわかったら、その問題は外して次へ
-    if (ptype(it) === 'next') {
+    // 次の一手・悪手のやり直しで、手番側がはっきり不利な局面（-300以下）だとわかったら、その問題は外して次へ
+    if (ptype(it) === 'next' || ptype(it) === 'mistake') {
       pr.judge.then(async (res) => {
         if (state.practice !== pr || pr.item !== it || pr.phase !== 'ask' || !res || !res.lines.length) return;
         const best = Math.max(...res.lines.filter((l) => l && l.pv).map(lineValue));
