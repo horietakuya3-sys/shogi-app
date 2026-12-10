@@ -1537,19 +1537,6 @@ async function answerPractice(mv) {
   if (state.practice && state.practice.type === 'joseki') { josekiAnswer(mv); return; }
   const pr = state.practice;
   if (!pr) return;
-  if (pr.phase === 'done' && pr.wrong) { // 不正解のあとで答えを見る
-    pr.wrong = false;
-    const it = pr.item;
-    const pos = new Position(it.sfen);
-    state.game.moves = [];
-    state.cursor = 0;
-    update();
-    const bestU = pr.lines[0] ? pr.lines[0].pv[0] : it.best;
-    $('practiceInfo').textContent = `復習 ${pr.idx + 1}/${pr.queue.length}　答え: ${moveToJa(pos, usiToMove(bestU), it.prevTo)}`;
-    $('btnPracticeShow').classList.add('hidden');
-    revealCandidates(pos, pr.lines);
-    return;
-  }
   if (pr.phase !== 'ask') return;
   if (isMateType(pr.item)) { answerMate(mv); return; }
   sound();
@@ -1726,7 +1713,18 @@ async function finishMate(ok, msg) {
 async function revealPractice() {
   if (state.practice && state.practice.type === 'joseki') { josekiShow(); return; }
   const pr = state.practice;
-  if (!pr || pr.phase !== 'ask') return;
+  if (pr && pr.phase === 'explore') josekiExploreEnd();
+  // 不正解のあとに「答えを見る」：記録は答えたときに済んでいるので、盤を問題の局面に戻して答えを出すだけ
+  const afterWrong = !!pr && pr.phase === 'done' && pr.wrong && !isMateType(pr.item);
+  if (!pr || (pr.phase !== 'ask' && !afterWrong)) return;
+  if (afterWrong) {
+    pr.wrong = false;
+    state.game = { ...state.game, moves: [] };
+    state.branch = null;
+    state.cursor = 0;
+    state.selected = null;
+    update();
+  }
   if (isMateType(pr.item)) {
     pr.phase = 'judging';
     if (pr.judge) await pr.judge; // 正解手順の計算を待つ
@@ -1741,7 +1739,7 @@ async function revealPractice() {
   const pos = new Position(it.sfen);
   const lines = res ? res.lines.filter((l) => l && l.pv && l.pv[0]) : [];
   pr.phase = 'done';
-  if (!pr.retrying) {
+  if (!pr.retrying && !afterWrong) {
     const upd = { ...it, tries: it.tries + 1, box: 0, lastAt: Date.now() };
     try { await putProblem(upd); pr.queue[pr.idx] = upd; } catch { /* 無視 */ }
   }
