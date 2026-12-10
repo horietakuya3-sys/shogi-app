@@ -1352,6 +1352,8 @@ async function startTsume(n) {
   beginPractice(queue, 'tsume');
 }
 const ptype = (x) => x.type || 'mistake';
+// 悪手のやり直しで、実戦の手が最善からこれ以内なら悪手ではなかったとして問題から外す
+const MISTAKE_MIN_LOSS = 30;
 
 // 前に記録した対局の解析結果から、詰み筋の問題を作り直す（この機能より前の記録のため）
 async function backfillProblems() {
@@ -1510,10 +1512,15 @@ function nextPractice() {
     if (ptype(it) === 'next' || ptype(it) === 'mistake') {
       pr.judge.then(async (res) => {
         if (state.practice !== pr || pr.item !== it || pr.phase !== 'ask' || !res || !res.lines.length) return;
-        const best = Math.max(...res.lines.filter((l) => l && l.pv).map(lineValue));
-        if (best > NEXT_MIN_CP) return;
+        const ls = res.lines.filter((l) => l && l.pv && l.pv[0]);
+        const best = Math.max(...ls.map(lineValue));
+        // 悪手のやり直しで、深く読むと実戦の手が最善かほぼ最善（差30以内）なら、悪手ではなかったので外す
+        // （局後解析の読みが浅く、悪手と見誤った問題。答えが実戦と同じ手になってしまう）
+        const playedLine = ptype(it) === 'mistake' && ls.find((l) => l.pv[0] === it.played);
+        const notBad = playedLine && best - lineValue(playedLine) <= MISTAKE_MIN_LOSS;
+        if (best > NEXT_MIN_CP && !notBad) return;
         try { await deleteProblem(it.id); } catch { /* 無視 */ }
-        toast('手番側が不利な局面だったので、この問題は外しました', 2500);
+        toast(notBad ? '深く読むと実戦の手が悪手ではなかったので、この問題は外しました' : '手番側が不利な局面だったので、この問題は外しました', 3000);
         nextPractice();
       });
     }

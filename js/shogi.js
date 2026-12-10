@@ -309,8 +309,8 @@ export function moveToJa(pos, m, prevTo = null, { mark = true, kifFrom = false }
   s += (prevTo === m.to) ? '同　' : ZEN[fileOf(m.to)] + KAN[rankOf(m.to)];
   if (m.drop) {
     s += PIECE_NAME[m.drop];
-    // 盤上の同じ駒も移動できる場合のみ「打」が必須だが、分かりやすさ優先で常に付ける
-    s += '打';
+    // 「打」は、盤上の同じ駒もそのマスへ動けるときだけ付ける（棋譜の書き方どおり）。KIF の形式では常に付ける
+    if (kifFrom || pos.legalMoves().some((x) => !x.drop && x.to === m.to && typeOf(pos.board[x.from]) === m.drop && !x.promote)) s += '打';
     return s;
   }
   const pc = pos.board[m.from];
