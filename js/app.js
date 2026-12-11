@@ -1662,6 +1662,17 @@ async function answerMate(mv) {
     if (used + r.left > it.mateIn) { finishMate(false, 'まだ詰みますが、手数が長くなりました'); return; }
     reply = r.reply;
   }
+  // 正解手順どおりに進んでいるあいだは、受け方も正解手順の手を指す（エンジンの読みは毎回少し変わり、
+  // 同じ手数の別の受けを選ぶと、正解手順を知っていても続きが合わなくなるため）。
+  // ただし正解手順の受けが無駄合い（打った合駒を次の手で取る）なら使わない
+  const sol = it.solution || [];
+  const k = state.game.moves.length;
+  if (sol.length > k && state.game.moves.every((m, i) => moveToUsi(m.move) === sol[i])) {
+    const sm = usiToMove(sol[k]);
+    const nx = sol[k + 1] ? usiToMove(sol[k + 1]) : null;
+    const futile = sm.drop && nx && !nx.drop && nx.to === sm.to;
+    if (after.isLegal(sm) && !futile) reply = sm;
+  }
   // 受け方の応手
   await new Promise((r) => setTimeout(r, 400));
   if (state.practice !== pr) return;
