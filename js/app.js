@@ -1653,8 +1653,8 @@ async function answerMate(mv) {
   if (!(l && l.mate != null && l.mate < 0)) { finishMate(false, '詰みがなくなりました'); return; }
   let reply = res.bestmove ? usiToMove(res.bestmove) : null;
   // 受ける側から見て負けの詰みがあり、残りの手数に収まっていれば正しい手
-  if (used + Math.abs(l.mate) > it.mateIn) {
-    // エンジンの手数では長い。無駄合い（打った合駒をすぐ取られるだけの手）を除いて数え直す
+  // エンジンの手数では長いとき、またはエンジンの応手が合駒（駒を打つ手）のときは、無駄合いを除いて数え直す
+  if (used + Math.abs(l.mate) > it.mateIn || (reply && reply.drop)) {
     const r = await mateWithoutFutile(after, attacker, pr);
     if (!r) return; // 問題を終えた・切り替えた
     if (r.escape) { finishMate(false, '詰みがなくなりました'); return; }
@@ -1680,22 +1680,28 @@ async function answerMate(mv) {
 // 返り値：{ left, reply }。無駄合いしか受けがなければ reply は null（詰み）。逃れる受けがあれば { escape: true }。途中で問題が変わったら null
 async function mateWithoutFutile(after, attacker, pr) {
   renderCandidates([], '判定しています…（合駒を調べています）');
-  let best = null;
+  // 受け方の手を全部読み、それぞれのあとの詰み手数（受け方の手を含む）を出す
+  const res = [];
   for (const d of after.legalMoves()) {
     const p2 = after.clone();
     p2.applyMove(d);
-    let r2 = await engine.searchOnce({ sfen: p2.toSfen(), multipv: 1, go: 'go movetime 600' });
+    let r2 = await engine.searchOnce({ sfen: p2.toSfen(), multipv: 1, go: `go movetime ${d.drop ? 400 : 600}` });
     if (state.practice !== pr) return null;
     // 短い時間で詰みが見つからなければ、長めに読み直してから「逃れ」とする
     if (!(r2 && r2.lines[0] && r2.lines[0].mate > 0)) r2 = await engine.searchOnce({ sfen: p2.toSfen(), multipv: 1, go: 'go movetime 2500' });
     if (state.practice !== pr) return null;
     const l2 = r2 && r2.lines[0];
     if (!(l2 && l2.mate != null && l2.mate > 0)) return { escape: true };
-    if (capturesDrop(d, l2.pv)) continue; // 無駄合い：受けの手と見なさない
-    const e = 1 + l2.mate - 2 * pvFutile(p2, l2.pv, attacker);
-    if (!best || e > best.left) best = { left: e, reply: d };
+    res.push({ d, raw: 1 + l2.mate, left: 1 + l2.mate - 2 * pvFutile(p2, l2.pv, attacker), cap: capturesDrop(d, l2.pv) });
   }
-  return best || { left: 0, reply: null };
+  // 無駄合い：打った合駒をすぐ取られ、ほかの受けより手数が2手（合駒と取る手）しか伸びないもの
+  const others = res.filter((x) => !x.cap);
+  const realMax = others.length ? Math.max(...others.map((x) => x.raw)) : null;
+  const real = res.filter((x) => !x.cap || (realMax != null && x.raw > realMax + 2));
+  if (!real.length) return { left: 0, reply: null }; // 受けが無駄合いしかない：詰み
+  // いちばん長く逃れる受け（同じ手数なら合駒でない手）を応手にする
+  real.sort((a, b) => b.left - a.left || (a.d.drop ? 1 : 0) - (b.d.drop ? 1 : 0));
+  return { left: real[0].left, reply: real[0].d };
 }
 
 async function finishMate(ok, msg) {
