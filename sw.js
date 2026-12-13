@@ -5,7 +5,7 @@
 //
 // 公開するたびに VERSION を上げ、version.json の version と notes も同じ版に書き換える
 
-const VERSION = 'v65';
+const VERSION = 'v66';
 const APP_CACHE = `app-${VERSION}`;
 const ENGINE_CACHE = 'engine-k-p-7.6.3';
 const SHARE_CACHE = 'share';
@@ -100,8 +100,17 @@ self.addEventListener('fetch', (ev) => {
     const cache = await caches.open(APP_CACHE);
     const hit = await cache.match(req, { ignoreSearch: true });
     if (hit) return withIsolation(hit);
-    const res = await fetch(req, { cache: 'no-cache' });
-    if (res.ok) cache.put(req, res.clone());
-    return withIsolation(res);
+    // ネットが止まっても待ち続けないよう20秒で打ち切り、ほかの版のキャッシュがあればそれを使う
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    try {
+      const res = await fetch(req, { cache: 'no-cache', signal: ctl.signal });
+      if (res.ok) cache.put(req, res.clone());
+      return withIsolation(res);
+    } catch (e) {
+      const any = await caches.match(req, { ignoreSearch: true });
+      if (any) return withIsolation(any);
+      throw e;
+    } finally { clearTimeout(timer); }
   })());
 });

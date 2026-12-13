@@ -18,6 +18,7 @@ import {
 import { value as lineValue } from './ai.js';
 import { computeRatings, rankOf, nextRank, isRated, timeClass, TIME_CLASSES, AI_RATING, PROVISIONAL_GAMES } from './rating.js';
 
+self.__shogiStarted = true;
 const $ = (id) => document.getElementById(id);
 const STORE_KEY = 'shogi-app:v1';
 const REVIEW_KEY = 'shogi-app:review';
