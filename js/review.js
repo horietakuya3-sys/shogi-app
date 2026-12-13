@@ -1,5 +1,5 @@
 // 局後解析: 全局面の評価を出し、勝率の落ち幅で悪手・疑問手を判定する
-import { Position, SENTE, moveToUsi } from './shogi.js';
+import { Position, SENTE, moveToUsi, usiToMove } from './shogi.js';
 
 export const BAD = 0.20; // 悪手: 勝率がこれ以上下がった手
 export const DUBIOUS = 0.10; // 疑問手
@@ -104,7 +104,13 @@ export function judgeMoves(startSfen, moves, results) {
     let kind = '';
     if (drop >= BAD || cpLoss >= CP_BAD || missedMate || blunderMate) kind = '悪手';
     else if (drop >= DUBIOUS || cpLoss >= CP_DUBIOUS) kind = '疑問手';
-    const note = blunderMate ? '詰まされる手' : missedMate ? '詰みを逃した' : '';
+    // 最善手が王手でない詰み（相手がどう受けても詰む手順の最初の手）は「詰みを逃した」と呼ばない
+    // （詰みは王手の連続という受け取り方が普通なので、答えが王手でないと食い違う）
+    let bestCheck = false;
+    if (missedMate && before.best) {
+      try { const q = pos.clone(); q.applyMove(usiToMove(before.best)); bestCheck = q.inCheck(); } catch { /* 無視 */ }
+    }
+    const note = blunderMate ? '詰まされる手' : missedMate ? (bestCheck ? '詰みを逃した' : `勝ちを逃した：王手ではないが${b.mate}手で詰む手があった`) : '';
     marks.push({ drop, cpLoss, kind, note, missedMate, blunderMate, best: before.best, match, side: me });
     pos = pos.clone();
     pos.applyMove(moves[i - 1].move);

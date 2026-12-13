@@ -1550,7 +1550,12 @@ function nextPractice() {
       $('practiceInfo').textContent = `${no}　${turnJa}の番。この局面の一手を探してください（2番目の手より大きく良い手があります）`;
     } else {
       const playedJa = moveToJa(pos, usiToMove(it.played), it.prevTo);
-      $('practiceInfo').textContent = `${no}　実戦では ${playedJa}（${it.note || it.kind}）。もっと良い手を指してください`;
+      // 前の版で作った問題の「詰みを逃した」は、答えが王手でなければ言い方を直して出す
+      let note = it.note || it.kind;
+      if (note === '詰みを逃した') {
+        try { const q = pos.clone(); q.applyMove(usiToMove(it.best)); if (!q.inCheck()) note = '勝ちを逃した：王手ではないが詰む手があった'; } catch { /* 無視 */ }
+      }
+      $('practiceInfo').textContent = `${no}　実戦では ${playedJa}（${note}）。もっと良い手を指してください`;
     }
   }
   $('btnPracticeShow').classList.remove('hidden');
