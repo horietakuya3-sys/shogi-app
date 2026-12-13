@@ -18,6 +18,18 @@
   if (window.crossOriginIsolated) sessionStorage.removeItem('coiReloaded');
 })();
 
+// 起動の途中のエラーを覚えておき、見張りの表示に出す
+(function () {
+  self.__bootErrors = [];
+  function add(t) { if (t && self.__bootErrors.length < 5) self.__bootErrors.push(String(t).slice(0, 200)); }
+  addEventListener('error', function (e) {
+    var t = e.target;
+    if (t && t !== window && (t.src || t.href)) add('読み込み失敗: ' + (t.src || t.href).replace(location.origin, ''));
+    else add((e.message || 'エラー') + (e.filename ? ' (' + e.filename.replace(location.origin, '') + ':' + e.lineno + ')' : ''));
+  }, true);
+  addEventListener('unhandledrejection', function (e) { add('未処理: ' + (e.reason && e.reason.message || e.reason)); });
+})();
+
 // 起動の見張り：15秒たってもアプリ本体が動き出さなければ、記録を残したまま
 // キャッシュとService Workerだけを入れ替えて読み直すボタンを出す
 (function () {
@@ -43,6 +55,15 @@
       sessionStorage.removeItem('coiReloaded');
       location.reload();
     };
+    var info = [];
+    try {
+      info.push('SW: ' + (navigator.serviceWorker && navigator.serviceWorker.controller ? 'あり' : 'なし') + ' / 分離: ' + (self.crossOriginIsolated ? 'あり' : 'なし'));
+    } catch (e) { /* 無視 */ }
+    info = info.concat(self.__bootErrors || []);
+    var pre = document.createElement('div');
+    pre.style.cssText = 'margin-top:8px;font-size:12px;opacity:.8;word-break:break-all';
+    pre.textContent = info.join(' ｜ ');
+    box.appendChild(pre);
     box.appendChild(b);
     document.body.appendChild(box);
   }, 15000);
