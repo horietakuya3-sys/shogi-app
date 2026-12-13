@@ -2978,6 +2978,8 @@ async function main() {
   setupBackButton();
   setupUpdates().catch(() => { /* 更新の確認ができなくても動作は続ける */ });
   await checkShared();
+  // 盤を先に画面に出してからエンジンを起動する（起動で手間取っても盤は見えるように）
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
   try {
     await engine.init();
     state.engineReady = true;

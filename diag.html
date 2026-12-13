@@ -4,7 +4,7 @@
 <style>body{background:#2a2019;color:#f3e7d3;font:14px/1.6 sans-serif;padding:12px}li{word-break:break-all}.ng{color:#ff9a7a}.ok{color:#9fd49f}</style>
 </head><body>
 <h3>将棋研究の読み込み診断</h3>
-<p>1分ほどで終わります。終わったら画面のスクリーンショットを送ってください。</p>
+<p>1〜2分で終わります。終わったら画面のスクリーンショットを送ってください。</p>
 <ul id="out"></ul>
 <script type="module">
 const out = document.getElementById('out');
@@ -32,6 +32,19 @@ for (const f of files) {
     li.textContent = f + ' OK ' + Math.round(performance.now() - t0) + 'ms'; li.className = 'ok';
   } catch (e) { li.textContent = f + ' NG ' + (e && e.message || e); li.className = 'ng'; }
 }
+const paint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 300)));
+try {
+  const { Engine } = await import('./js/engine.js');
+  const eng = new Engine();
+  line('エンジンのスレッド数: ' + eng.threads + '（端末のコア数 ' + navigator.hardwareConcurrency + '）');
+  const li = line('エンジンを起動しています…（ここで止まったら、ここが原因）'); await paint();
+  const t0 = performance.now();
+  await Promise.race([eng.init(), new Promise((_, rj) => setTimeout(() => rj(new Error('30秒で終わらず')), 30000))]);
+  li.textContent = 'エンジン起動 OK ' + Math.round(performance.now() - t0) + 'ms'; li.className = 'ok';
+  const li2 = line('エンジンで1秒読んでいます…'); await paint();
+  const r = await Promise.race([eng.searchOnce({ sfen: 'lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1', multipv: 1, go: 'go movetime 1000' }), new Promise((_, rj) => setTimeout(() => rj(new Error('20秒で終わらず')), 20000))]);
+  li2.textContent = 'エンジンの読み OK 最善 ' + r.bestmove; li2.className = 'ok';
+} catch (e) { line('エンジン NG ' + (e && e.message || e), 'ng'); }
 line('完了');
 </script>
 </body></html>
