@@ -57,7 +57,7 @@
     };
     var info = [];
     try {
-      info.push('SW: ' + (navigator.serviceWorker && navigator.serviceWorker.controller ? 'あり' : 'なし') + ' / 分離: ' + (self.crossOriginIsolated ? 'あり' : 'なし'));
+      info.push('本体: ' + (self.__shogiLoaded ? '読込済' : '未読込') + ' / SW: ' + (navigator.serviceWorker && navigator.serviceWorker.controller ? 'あり' : 'なし') + ' / 分離: ' + (self.crossOriginIsolated ? 'あり' : 'なし'));
     } catch (e) { /* 無視 */ }
     info = info.concat(self.__bootErrors || []);
     var pre = document.createElement('div');

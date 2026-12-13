@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>将棋研究 診断</title>
+<style>body{background:#2a2019;color:#f3e7d3;font:14px/1.6 sans-serif;padding:12px}li{word-break:break-all}.ng{color:#ff9a7a}.ok{color:#9fd49f}</style>
+</head><body>
+<h3>将棋研究の読み込み診断</h3>
+<p>1分ほどで終わります。終わったら画面のスクリーンショットを送ってください。</p>
+<ul id="out"></ul>
+<script type="module">
+const out = document.getElementById('out');
+const line = (t, cls) => { const li = document.createElement('li'); li.textContent = t; if (cls) li.className = cls; out.appendChild(li); return li; };
+const files = ['shogi.js','mate.js','kif.js','engine.js','book.js','joseki.js','review.js','sound.js','speech.js','records.js','rating.js','ai.js','app.js'];
+line('UA: ' + navigator.userAgent);
+line('分離(crossOriginIsolated): ' + self.crossOriginIsolated);
+try {
+  const regs = navigator.serviceWorker ? await navigator.serviceWorker.getRegistrations() : [];
+  line('SW登録: ' + regs.length + ' / 制御: ' + (navigator.serviceWorker && navigator.serviceWorker.controller ? 'あり' : 'なし'));
+  if (self.caches) line('キャッシュ: ' + (await caches.keys()).join(', '));
+} catch (e) { line('SW確認失敗: ' + e, 'ng'); }
+try {
+  let total = 0; const big = [];
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); const n = (localStorage.getItem(k) || '').length; total += n; big.push([k, n]); }
+  big.sort((a, b) => b[1] - a[1]);
+  line('localStorage 合計 ' + total + ' 文字: ' + big.slice(0, 6).map(([k, n]) => k + '=' + n).join(', '));
+} catch (e) { line('localStorage 読めない: ' + e, 'ng'); }
+for (const f of files) {
+  if (f === 'app.js') continue;
+  const li = line(f + ' …');
+  const t0 = performance.now();
+  try {
+    await Promise.race([import('./js/' + f), new Promise((_, rj) => setTimeout(() => rj(new Error('10秒で終わらず')), 10000))]);
+    li.textContent = f + ' OK ' + Math.round(performance.now() - t0) + 'ms'; li.className = 'ok';
+  } catch (e) { li.textContent = f + ' NG ' + (e && e.message || e); li.className = 'ng'; }
+}
+line('完了');
+</script>
+</body></html>

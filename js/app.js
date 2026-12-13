@@ -18,7 +18,7 @@ import {
 import { value as lineValue } from './ai.js';
 import { computeRatings, rankOf, nextRank, isRated, timeClass, TIME_CLASSES, AI_RATING, PROVISIONAL_GAMES } from './rating.js';
 
-self.__shogiStarted = true;
+self.__shogiLoaded = true;
 const $ = (id) => document.getElementById(id);
 const STORE_KEY = 'shogi-app:v1';
 const REVIEW_KEY = 'shogi-app:review';
@@ -2973,6 +2973,7 @@ async function main() {
   buildBoard();
   bindUi();
   update();
+  self.__shogiStarted = true;
   checkTerms();
   setupBackButton();
   setupUpdates().catch(() => { /* 更新の確認ができなくても動作は続ける */ });
