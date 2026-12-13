@@ -1343,8 +1343,9 @@ async function startTsume(n) {
   try { done = (await getAllProblems()).filter((x) => x.type === 'tsume' && x.mateIn === n); } catch { /* 無視 */ }
   const byId = new Map(done.map((x) => [x.id, x]));
   // 間違えた問題を最大3問、残りはまだ解いていない問題からランダムに
-  const retry = done.filter((x) => x.box === 0 && x.tries > 0).sort(() => Math.random() - 0.5).slice(0, 3);
-  const fresh = book[n].filter((sf) => !byId.has('tsume:' + sf)).sort(() => Math.random() - 0.5).slice(0, 10 - retry.length);
+  const retry = done.filter((x) => x.box === 0 && x.tries > 0 && !tsumeSkips().has(x.id)).sort(() => Math.random() - 0.5).slice(0, 3);
+  const skip = tsumeSkips();
+  const fresh = book[n].filter((sf) => !byId.has('tsume:' + sf) && !skip.has('tsume:' + sf)).sort(() => Math.random() - 0.5).slice(0, 10 - retry.length);
   const queue = [...retry, ...fresh.map((sf) => ({
     id: 'tsume:' + sf, type: 'tsume', sfen: sf + ' 1', mateIn: n, prevTo: null, box: 0, tries: 0, correct: 0, lastAt: 0,
   }))];
@@ -1352,6 +1353,30 @@ async function startTsume(n) {
   beginPractice(queue, 'tsume');
 }
 const ptype = (x) => x.type || 'mistake';
+// 詰将棋の正解手順を求めて確かめる。エンジンの詰みの読み筋が問題の手数以内で最後まであるときだけ正解手順にする
+// （1.5秒の読みでは長手数の詰みを読み切れず、詰まない読み筋が「正解手順」として出ていた）。
+// 2秒→6秒で読み切れなければ、この端末では判定できない問題として覚えて飛ばす
+const TSUME_SKIP_KEY = 'shogi-app:tsumeSkip';
+function tsumeSkips() { try { return new Set(JSON.parse(localStorage.getItem(TSUME_SKIP_KEY) || '[]')); } catch { return new Set(); } }
+async function solveTsume(it, pr) {
+  for (const go of ['go movetime 2000', 'go movetime 6000']) {
+    const r = await engine.searchOnce({ sfen: it.sfen, multipv: 1, go });
+    if (state.practice !== pr || pr.item !== it) return r;
+    const l = r && r.lines[0];
+    if (l && l.mate != null && l.mate > 0 && l.mate <= it.mateIn && l.pv.length >= l.mate) {
+      it.solution = l.pv.slice(0, l.mate);
+      it.solOk = true;
+      return r;
+    }
+  }
+  try { const sk = tsumeSkips(); sk.add(it.id); localStorage.setItem(TSUME_SKIP_KEY, JSON.stringify([...sk])); } catch { /* 無視 */ }
+  if (state.practice === pr && pr.item === it && (pr.phase === 'ask' || pr.phase === 'judging')) {
+    toast('この問題はエンジンで詰みを読み切れなかったので飛ばしました（正しく判定できないため）', 3500);
+    pr.idx--; pr.queue.splice(pr.idx + 1, 1); // この問題を列から外して、同じ番号で次の問題へ
+    nextPractice();
+  }
+  return null;
+}
 // 悪手のやり直しで、実戦の手が最善からこれ以内なら悪手ではなかったとして問題から外す
 const MISTAKE_MIN_LOSS = 30;
 
@@ -1496,11 +1521,8 @@ function nextPractice() {
   if (isMateType(it)) {
     pr.judge = null;
     if (ptype(it) === 'tsume') {
-      // 正解手順を表示するために、裏で解いておく
-      if (!it.solution) {
-        pr.judge = engine.searchOnce({ sfen: it.sfen, multipv: 1, go: 'go movetime 1500' });
-        pr.judge.then((r) => { if (r && r.lines[0]) it.solution = r.lines[0].pv.slice(0, it.mateIn); });
-      }
+      // 正解手順を裏で解いて確かめておく。読み切れない問題は飛ばす
+      if (!it.solOk) pr.judge = solveTsume(it, pr);
       $('practiceInfo').textContent = `${no}　${it.mateIn}手詰め（${turnJa}の番）。王手の連続で詰ませてください`;
     } else {
       $('practiceInfo').textContent = `${no}　${turnJa}の番。${it.mateIn}手で詰ませてください`;
@@ -1644,34 +1666,42 @@ async function answerMate(mv) {
     return;
   }
   if (pr.judge) { await pr.judge; pr.judge = null; } // 裏の計算が終わるのを待ってからエンジンを使う
-  renderCandidates([], '判定しています…');
-  const res = await engine.searchOnce({ sfen: after.toSfen(), multipv: 1, go: 'go movetime 1000' });
-  if (state.practice !== pr) return;
-  const l = res && res.lines[0];
+  if (state.practice !== pr || pr.item !== it) return;
   const used = state.game.moves.length; // ここまでの手数（攻め方の手を含む）
   const attacker = 1 - after.turn;
-  if (!(l && l.mate != null && l.mate < 0)) { finishMate(false, '詰みがなくなりました'); return; }
-  let reply = res.bestmove ? usiToMove(res.bestmove) : null;
-  // 受ける側から見て負けの詰みがあり、残りの手数に収まっていれば正しい手
-  // エンジンの手数では長いとき、またはエンジンの応手が合駒（駒を打つ手）のときは、無駄合いを除いて数え直す
-  if (used + Math.abs(l.mate) > it.mateIn || (reply && reply.drop)) {
-    const r = await mateWithoutFutile(after, attacker, pr);
-    if (!r) return; // 問題を終えた・切り替えた
-    if (r.escape) { finishMate(false, '詰みがなくなりました'); return; }
-    if (!r.reply) { finishMate(true, '詰みました！（残る受けは無駄合いだけです）'); return; }
-    if (used + r.left > it.mateIn) { finishMate(false, 'まだ詰みますが、手数が長くなりました'); return; }
-    reply = r.reply;
+  let reply = null;
+  // 確かめた正解手順どおりに進んでいるあいだは、エンジンで読み直さずに受け方も正解手順の手を指す
+  // （エンジンは長手数の詰みを短い時間で読み切れず、正しい手を「詰みがなくなりました」と判定することがあるため）。
+  // ただし正解手順の受けが無駄合い（打った合駒を次の手で取る）なら使わず、読み直す
+  const sol = it.solOk ? it.solution : [];
+  if (sol.length > used && state.game.moves.every((m, i) => moveToUsi(m.move) === sol[i])) {
+    const sm = usiToMove(sol[used]);
+    const nx = sol[used + 1] ? usiToMove(sol[used + 1]) : null;
+    if (after.isLegal(sm) && !(sm.drop && nx && !nx.drop && nx.to === sm.to)) reply = sm;
   }
-  // 正解手順どおりに進んでいるあいだは、受け方も正解手順の手を指す（エンジンの読みは毎回少し変わり、
-  // 同じ手数の別の受けを選ぶと、正解手順を知っていても続きが合わなくなるため）。
-  // ただし正解手順の受けが無駄合い（打った合駒を次の手で取る）なら使わない
-  const sol = it.solution || [];
-  const k = state.game.moves.length;
-  if (sol.length > k && state.game.moves.every((m, i) => moveToUsi(m.move) === sol[i])) {
-    const sm = usiToMove(sol[k]);
-    const nx = sol[k + 1] ? usiToMove(sol[k + 1]) : null;
-    const futile = sm.drop && nx && !nx.drop && nx.to === sm.to;
-    if (after.isLegal(sm) && !futile) reply = sm;
+  if (!reply) {
+    renderCandidates([], '判定しています…');
+    let res = await engine.searchOnce({ sfen: after.toSfen(), multipv: 1, go: 'go movetime 1000' });
+    if (state.practice !== pr) return;
+    // 1秒で詰みが見つからなければ、長めに読み直してから決める
+    if (!(res && res.lines[0] && res.lines[0].mate != null && res.lines[0].mate < 0)) {
+      renderCandidates([], '判定しています…（長めに読んでいます）');
+      res = await engine.searchOnce({ sfen: after.toSfen(), multipv: 1, go: 'go movetime 5000' });
+      if (state.practice !== pr) return;
+    }
+    const l = res && res.lines[0];
+    if (!(l && l.mate != null && l.mate < 0)) { finishMate(false, '詰みがなくなりました（エンジンが5秒読んでも詰みを見つけられませんでした）'); return; }
+    reply = res.bestmove ? usiToMove(res.bestmove) : null;
+    // 受ける側から見て負けの詰みがあり、残りの手数に収まっていれば正しい手
+    // エンジンの手数では長いとき、またはエンジンの応手が合駒（駒を打つ手）のときは、無駄合いを除いて数え直す
+    if (used + Math.abs(l.mate) > it.mateIn || (reply && reply.drop)) {
+      const r = await mateWithoutFutile(after, attacker, pr);
+      if (!r) return; // 問題を終えた・切り替えた
+      if (r.escape) { finishMate(false, '詰みがなくなりました'); return; }
+      if (!r.reply) { finishMate(true, '詰みました！（残る受けは無駄合いだけです）'); return; }
+      if (used + r.left > it.mateIn) { finishMate(false, 'まだ詰みますが、手数が長くなりました'); return; }
+      reply = r.reply;
+    }
   }
   // 受け方の応手
   await new Promise((r) => setTimeout(r, 400));
@@ -1751,7 +1781,9 @@ async function revealPractice() {
   }
   if (isMateType(pr.item)) {
     pr.phase = 'judging';
+    const it0 = pr.item;
     if (pr.judge) await pr.judge; // 正解手順の計算を待つ
+    if (state.practice !== pr || pr.item !== it0) return; // 読み切れずに飛ばした
     finishMate(false, '答えを表示しました');
     return;
   }
