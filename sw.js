@@ -5,7 +5,7 @@
 //
 // 公開するたびに VERSION を上げ、version.json の version と notes も同じ版に書き換える
 
-const VERSION = 'v69';
+const VERSION = 'v70';
 const APP_CACHE = `app-${VERSION}`;
 const ENGINE_CACHE = 'engine-k-p-7.6.3';
 const SHARE_CACHE = 'share';
@@ -93,7 +93,7 @@ self.addEventListener('fetch', (ev) => {
       return withIsolation(res);
     }
     // 更新情報は常にネットから
-    if (url.pathname.endsWith('/version.json')) {
+    if (url.pathname.endsWith('/version.json') || url.pathname.includes('/diag')) {
       return fetch(req, { cache: 'no-store' });
     }
     // アプリ本体は、この版のキャッシュを優先（版が混ざらないように）。なければネット
