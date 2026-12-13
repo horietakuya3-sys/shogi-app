@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>将棋研究 読み直し</title>
+<style>body{background:#2a2019;color:#f3e7d3;font:16px/1.7 sans-serif;padding:16px}a{color:#ffb37a;font-size:18px}</style>
+</head><body>
+<h3>将棋研究の部品を読み直します</h3>
+<p id="msg">準備しています…</p>
+<p>戦績・問題・設定・自分の定跡は消えません。</p>
+<script>
+(async function () {
+  var msg = document.getElementById('msg');
+  try {
+    if ('serviceWorker' in navigator) { var regs = await navigator.serviceWorker.getRegistrations(); for (var r of regs) await r.unregister(); }
+    if (self.caches) { for (var k of await caches.keys()) if (k.indexOf('app-') === 0) await caches.delete(k); }
+    try { sessionStorage.removeItem('coiReloaded'); } catch (e) {}
+    msg.innerHTML = '読み直しの準備ができました。<br><a href="./">ここを押してアプリを開く</a>';
+  } catch (e) { msg.textContent = 'うまくいきませんでした: ' + e; }
+})();
+</script>
+</body></html>
