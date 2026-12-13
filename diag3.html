@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>将棋研究 診断3</title>
+<style>body{background:#2a2019;color:#f3e7d3;font:14px/1.6 sans-serif;padding:12px}li{word-break:break-all}.ng{color:#ff9a7a}.ok{color:#9fd49f}iframe{width:100%;height:240px;border:1px solid #666;background:#000}</style>
+</head><body>
+<h3>将棋研究の起動診断</h3>
+<p>アプリを下の枠の中で開いて、30秒後の様子を調べます。「完了」が出たらスクリーンショットを送ってください。</p>
+<ul id="out"></ul>
+<iframe id="f"></iframe>
+<script>
+var out = document.getElementById('out');
+function line(t, c) { var li = document.createElement('li'); li.textContent = t; if (c) li.className = c; out.appendChild(li); return li; }
+var t0 = Date.now(), ticks = 0;
+setInterval(function () { ticks++; }, 1000);
+var f = document.getElementById('f');
+var errs = [];
+f.addEventListener('load', function () { line('枠の読み込み完了 ' + (Date.now() - t0) + 'ms'); });
+f.src = 'index.html?diag=' + Date.now();
+var hook = setInterval(function () {
+  try {
+    var w = f.contentWindow;
+    if (w && !w.__diagHooked && w.document && w.document.readyState !== 'uninitialized') {
+      w.__diagHooked = true;
+      w.addEventListener('error', function (e) { errs.push((e.message || 'error') + ' ' + (e.filename || (e.target && (e.target.src || e.target.href)) || '') + ':' + (e.lineno || '')); }, true);
+      w.addEventListener('unhandledrejection', function (e) { errs.push('reject: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
+    }
+  } catch (e) { /* 無視 */ }
+}, 5);
+setTimeout(function () {
+  clearInterval(hook);
+  var w = f.contentWindow, d = w.document;
+  line('経過 ' + (Date.now() - t0) + 'ms、タイマー ' + ticks + ' 回（30前後なら固まっていない）', ticks >= 25 ? 'ok' : 'ng');
+  line('本体の読み込み: ' + !!w.__shogiLoaded + ' / 盤を描いた: ' + !!w.__shogiStarted, w.__shogiStarted ? 'ok' : 'ng');
+  try { line('盤のマス: ' + d.querySelectorAll('#board .cell').length + ' / 駒: ' + d.querySelectorAll('#board .piece').length); } catch (e) { line('盤の確認失敗 ' + e, 'ng'); }
+  try { line('候補手欄: ' + (d.getElementById('candStatus') ? d.getElementById('candStatus').textContent : '(なし)') ); } catch (e) { /* 無視 */ }
+  try { line('お知らせ: ' + ((d.querySelector('.toast') || {}).textContent || '(なし)')); } catch (e) { /* 無視 */ }
+  var be = (w.__bootErrors || []).concat(errs);
+  if (!be.length) line('エラー: なし');
+  be.slice(0, 8).forEach(function (t) { line('エラー: ' + t, 'ng'); });
+  line('完了');
+}, 30000);
+</script>
+</body></html>
