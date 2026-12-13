@@ -110,7 +110,7 @@ export function judgeMoves(startSfen, moves, results) {
     if (missedMate && before.best) {
       try { const q = pos.clone(); q.applyMove(usiToMove(before.best)); bestCheck = q.inCheck(); } catch { /* 無視 */ }
     }
-    const note = blunderMate ? '詰まされる手' : missedMate ? (bestCheck ? '詰みを逃した' : `勝ちを逃した：王手ではないが${b.mate}手で詰む手があった`) : '';
+    const note = blunderMate ? '詰まされる手' : missedMate ? (bestCheck ? '詰みを逃した' : `必至を逃した：${b.mate}手で詰む`) : '';
     marks.push({ drop, cpLoss, kind, note, missedMate, blunderMate, best: before.best, match, side: me });
     pos = pos.clone();
     pos.applyMove(moves[i - 1].move);
