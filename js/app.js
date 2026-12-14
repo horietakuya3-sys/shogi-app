@@ -1743,8 +1743,10 @@ async function mateWithoutFutile(after, attacker, pr) {
   }
   // 無駄合い：打った合駒をすぐ取られ、ほかの受けより手数が2手（合駒と取る手）しか伸びないもの
   const others = res.filter((x) => !x.cap);
-  const realMax = others.length ? Math.max(...others.map((x) => x.raw)) : null;
-  const real = res.filter((x) => !x.cap || (realMax != null && x.raw > realMax + 2));
+  // 手数は、読み筋の中の無駄合い（打った駒をすぐ取られる）を2手ずつ引いた left で比べる。
+  // raw で比べると、無駄合いが続く読み筋（△４二飛 ▲同龍 △５二香 ▲同龍…）を長い受けと見誤る（v71）
+  const realMax = others.length ? Math.max(...others.map((x) => x.left)) : null;
+  const real = res.filter((x) => !x.cap || (realMax != null && x.left > realMax + 2));
   if (!real.length) return { left: 0, reply: null }; // 受けが無駄合いしかない：詰み
   // いちばん長く逃れる受け（同じ手数なら合駒でない手）を応手にする
   real.sort((a, b) => b.left - a.left || (a.d.drop ? 1 : 0) - (b.d.drop ? 1 : 0));
@@ -2965,7 +2967,7 @@ function handleBack() {
 }
 
 async function main() {
-  if (new URLSearchParams(location.search).has('debug')) { self.__shogiState = state; self.__engine = engine; self.__playMove = playMove; } // 動作確認用
+  if (new URLSearchParams(location.search).has('debug')) { self.__shogiState = state; self.__engine = engine; self.__playMove = playMove; self.__mateWithoutFutile = mateWithoutFutile; } // 動作確認用
   checkEmbedded();
   unlockAudio();
   restore();
