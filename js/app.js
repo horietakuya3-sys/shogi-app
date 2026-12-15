@@ -1745,8 +1745,9 @@ async function mateWithoutFutile(after, attacker, pr) {
   const others = res.filter((x) => !x.cap);
   // 手数は、読み筋の中の無駄合い（打った駒をすぐ取られる）を2手ずつ引いた left で比べる。
   // raw で比べると、無駄合いが続く読み筋（△４二飛 ▲同龍 △５二香 ▲同龍…）を長い受けと見誤る（v71）
-  const realMax = others.length ? Math.max(...others.map((x) => x.left)) : null;
-  const real = res.filter((x) => !x.cap || (realMax != null && x.left > realMax + 2));
+  // 合駒でない受けがなければ、比べる相手は「合駒しなければ詰み」の0手（合駒して取られてすぐ詰む2手までが無駄合い）（v72）
+  const realMax = others.length ? Math.max(...others.map((x) => x.left)) : 0;
+  const real = res.filter((x) => !x.cap || x.left > realMax + 2);
   if (!real.length) return { left: 0, reply: null }; // 受けが無駄合いしかない：詰み
   // いちばん長く逃れる受け（同じ手数なら合駒でない手）を応手にする
   real.sort((a, b) => b.left - a.left || (a.d.drop ? 1 : 0) - (b.d.drop ? 1 : 0));
