@@ -1675,7 +1675,8 @@ async function answerMate(mv) {
   if (state.practice !== pr || pr.item !== it) return;
   const used = state.game.moves.length; // ここまでの手数（攻め方の手を含む）
   const attacker = 1 - after.turn;
-  const budget = it.mateIn;
+  if (used === 1) pr.futCredit = 0;
+  const budget = it.mateIn + (pr.futCredit || 0); // 受け方が指した無駄合い（合駒と取る手の2手ずつ）は手数に数えない（v75）
   let reply = null;
   // 確かめた正解手順どおりに進んでいるあいだは、エンジンで読み直さずに受け方も正解手順の手を指す
   // （エンジンは長手数の詰みを短い時間で読み切れず、正しい手を「詰みがなくなりました」と判定することがあるため）。
@@ -1708,6 +1709,7 @@ async function answerMate(mv) {
       if (!r.reply) { finishMate(true, '詰みました！（残る受けは無駄合いだけです）'); return; }
       if (used + r.left > budget) { finishMate(false, 'まだ詰みますが、手数が長くなりました'); return; }
       reply = r.reply;
+      if (r.futile) pr.futCredit = (pr.futCredit || 0) + 2;
     }
   }
   // 受け方の応手
@@ -1719,8 +1721,8 @@ async function answerMate(mv) {
   state.cursor = state.game.moves.length;
   pr.phase = 'ask';
   update();
-  const rest = it.mateIn - state.game.moves.length;
-  $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${rest}手）`;
+  const rest = it.mateIn + (pr.futCredit || 0) - state.game.moves.length;
+  $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${rest}手${pr.futCredit ? '、無駄合いの2手は数えません' : ''}）`;
   renderCandidates([], '続けて指してください');
 }
 
@@ -1748,25 +1750,51 @@ async function mateWithoutFutile(after, attacker, pr, pre, atk) {
   const realMax = others.length ? Math.max(...others.map((x) => x.left)) : null;
   // 無駄合いの見分け方（Akitackの定義：合駒してそれが直後に取られ、手数がその2手しか伸びない）
   // 1) ほかの受け（合駒でない手）より2手しか長くならない
-  // 2) 王手をかけた駒がそのまま合駒を取る（▲８五香 △８四角 ▲同香）とき、その升へ最初から指す手（▲８四香）が指せるなら無駄合い（v73）。
-  //    取ったあとの局面は、最初からその升へ指した局面より攻め方の持ち駒が多いだけなので、合駒は2手延ばすだけになる
+  // 2) 王手をかけた駒がそのまま合駒を取る（▲８五香 △８四角 ▲同香）とき、その升へ最初から指す手（▲８四香）が指せるなら無駄合い（v73）
   // 合駒しか受けがない（合駒が絶対手）ときは、取ればすぐ詰む合駒だけを無駄合いにする（v72。▲１一龍 △１二角 は無駄合いではない）
+  // 無駄合いは「合駒と取る手の2手を除いた手数」（eff）で比べる。それがいちばん長い受けなら、受け方はその無駄合いを指し、
+  // 2手は手数に数えない（v75。▲８五香は「無駄合い請求」の手で、▲８四香より2手長くなっても正解。玉が逃げると早く詰むので逃げない）
+  const altCache = new Map();
+  const altRest = async (to, cands) => {
+    if (altCache.has(to)) return altCache.get(to);
+    let best = null;
+    for (const m of cands) {
+      if (!pre.isLegal(m)) continue;
+      const q = pre.clone();
+      q.applyMove(m);
+      const r3 = await engine.searchOnce({ sfen: q.toSfen(), multipv: 1, go: 'go movetime 800' });
+      if (state.practice !== pr) return undefined;
+      const l3 = r3 && r3.lines[0];
+      if (l3 && l3.mate != null && l3.mate < 0) {
+        const v = -l3.mate - 2 * pvFutile(q, l3.pv, attacker);
+        if (best == null || v < best) best = v;
+      }
+    }
+    altCache.set(to, best);
+    return best;
+  };
   for (const x of res) {
+    x.eff = x.left;
     if (!x.cap) continue;
-    if (realMax == null) { if (x.left <= 2) x.futile = true; continue; }
-    if (x.left <= realMax + 2) { x.futile = true; continue; }
+    if (realMax == null) { if (x.left <= 2) { x.futile = true; x.eff = 0; } continue; }
+    if (x.left <= realMax + 2) { x.futile = true; x.eff = x.left - 2; continue; }
     if (!pre || !atk || !x.capMove || x.capMove.from !== atk.to) continue;
     const to = x.d.to;
-    const cands = atk.drop ? [{ drop: atk.drop, to }] : [{ from: atk.from, to, promote: false }, { from: atk.from, to, promote: true }];
-    if (cands.some((m) => { try { return pre.isLegal(m); } catch { return false; } })) x.futile = true;
+    const cands = (atk.drop ? [{ drop: atk.drop, to }] : [{ from: atk.from, to, promote: false }, { from: atk.from, to, promote: true }])
+      .filter((m) => { try { return pre.isLegal(m); } catch { return false; } });
+    if (!cands.length) continue;
+    x.futile = true;
+    x.eff = x.left - 2;
+    // 短い読みは合駒のあとの手数を長めに出すことがあるので、最初からその升へ指した局面の手数でも見て、短いほうを使う
+    const a = await altRest(to, cands);
+    if (a === undefined) return null;
+    if (a != null) x.eff = Math.min(x.eff, a);
   }
-  const real = res.filter((x) => !x.futile);
-  if (real.length) {
-    // いちばん長く逃れる受け（同じ手数なら合駒でない手）を応手にする
-    real.sort((a, b) => b.left - a.left || (a.d.drop ? 1 : 0) - (b.d.drop ? 1 : 0));
-    return { left: real[0].left, reply: real[0].d };
-  }
-  return { left: 0, reply: null }; // 受けが無駄合い（取ればすぐ詰む合駒）しかない：詰み
+  // いちばん長く逃れる受け（同じ手数なら無駄合いでない手、合駒でない手）を応手にする
+  res.sort((a, b) => b.eff - a.eff || (a.futile ? 1 : 0) - (b.futile ? 1 : 0) || (a.d.drop ? 1 : 0) - (b.d.drop ? 1 : 0));
+  const best = res[0];
+  if (best.futile && best.eff <= 0) return { left: 0, reply: null }; // 受けが取ればすぐ詰む無駄合いしかない：詰み
+  return { left: best.eff, reply: best.d, futile: !!best.futile };
 }
 
 async function finishMate(ok, msg) {
