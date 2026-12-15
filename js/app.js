@@ -1519,6 +1519,7 @@ function nextPractice() {
   const no = `${PTYPE[ptype(it)]} ${pr.idx + 1}/${pr.queue.length}`;
   const turnJa = pos.turn === SENTE ? '☗先手' : '☖後手';
   pr.mateLeft = it.mateIn || 0;
+  pr.futCredit = 0; // 受け方に指させた無駄合い（合駒と取る手）の手数。手数の上限に足す（v73）
   if (isMateType(it)) {
     pr.judge = null;
     if (ptype(it) === 'tsume') {
@@ -1675,6 +1676,8 @@ async function answerMate(mv) {
   if (state.practice !== pr || pr.item !== it) return;
   const used = state.game.moves.length; // ここまでの手数（攻め方の手を含む）
   const attacker = 1 - after.turn;
+  if (used === 1) pr.futCredit = 0;
+  const budget = it.mateIn + (pr.futCredit || 0); // 無駄合いの2手ずつは手数に数えない
   let reply = null;
   // 確かめた正解手順どおりに進んでいるあいだは、エンジンで読み直さずに受け方も正解手順の手を指す
   // （エンジンは長手数の詰みを短い時間で読み切れず、正しい手を「詰みがなくなりました」と判定することがあるため）。
@@ -1700,13 +1703,14 @@ async function answerMate(mv) {
     reply = res.bestmove ? usiToMove(res.bestmove) : null;
     // 受ける側から見て負けの詰みがあり、残りの手数に収まっていれば正しい手
     // エンジンの手数では長いとき、またはエンジンの応手が合駒（駒を打つ手）のときは、無駄合いを除いて数え直す
-    if (used + Math.abs(l.mate) > it.mateIn || (reply && reply.drop)) {
-      const r = await mateWithoutFutile(after, attacker, pr);
+    if (used + Math.abs(l.mate) > budget || (reply && reply.drop)) {
+      const r = await mateWithoutFutile(after, attacker, pr, ps[ps.length - 2], mv);
       if (!r) return; // 問題を終えた・切り替えた
       if (r.escape) { finishMate(false, '詰みがなくなりました'); return; }
       if (!r.reply) { finishMate(true, '詰みました！（残る受けは無駄合いだけです）'); return; }
-      if (used + r.left > it.mateIn) { finishMate(false, 'まだ詰みますが、手数が長くなりました'); return; }
+      if (used + r.left > budget) { finishMate(false, 'まだ詰みますが、手数が長くなりました'); return; }
       reply = r.reply;
+      if (r.futile) pr.futCredit = (pr.futCredit || 0) + 2;
     }
   }
   // 受け方の応手
@@ -1718,14 +1722,14 @@ async function answerMate(mv) {
   state.cursor = state.game.moves.length;
   pr.phase = 'ask';
   update();
-  const rest = it.mateIn - state.game.moves.length;
-  $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${rest}手）`;
+  const rest = it.mateIn + (pr.futCredit || 0) - state.game.moves.length;
+  $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${rest}手${pr.futCredit ? '、無駄合いの手は数えません' : ''}）`;
   renderCandidates([], '続けて指してください');
 }
 
 // 受け方の手を1つずつ読み、無駄合いを除いた残りの手数がいちばん長い受けを選ぶ
 // 返り値：{ left, reply }。無駄合いしか受けがなければ reply は null（詰み）。逃れる受けがあれば { escape: true }。途中で問題が変わったら null
-async function mateWithoutFutile(after, attacker, pr) {
+async function mateWithoutFutile(after, attacker, pr, pre, atk) {
   renderCandidates([], '判定しています…（合駒を調べています）');
   // 受け方の手を全部読み、それぞれのあとの詰み手数（受け方の手を含む）を出す
   const res = [];
@@ -1739,19 +1743,34 @@ async function mateWithoutFutile(after, attacker, pr) {
     if (state.practice !== pr) return null;
     const l2 = r2 && r2.lines[0];
     if (!(l2 && l2.mate != null && l2.mate > 0)) return { escape: true };
-    res.push({ d, raw: 1 + l2.mate, left: 1 + l2.mate - 2 * pvFutile(p2, l2.pv, attacker), cap: capturesDrop(d, l2.pv) });
+    const cap = capturesDrop(d, l2.pv);
+    res.push({ d, raw: 1 + l2.mate, left: 1 + l2.mate - 2 * pvFutile(p2, l2.pv, attacker), cap, capMove: cap ? usiToMove(l2.pv[0]) : null });
   }
-  // 無駄合い：打った合駒をすぐ取られ、ほかの受けより手数が2手（合駒と取る手）しか伸びないもの
+  // 手数は、読み筋の中の無駄合い（打った駒をすぐ取られる）を2手ずつ引いた left で比べる（v71）
   const others = res.filter((x) => !x.cap);
-  // 手数は、読み筋の中の無駄合い（打った駒をすぐ取られる）を2手ずつ引いた left で比べる。
-  // raw で比べると、無駄合いが続く読み筋（△４二飛 ▲同龍 △５二香 ▲同龍…）を長い受けと見誤る（v71）
-  // 合駒でない受けがなければ、比べる相手は「合駒しなければ詰み」の0手（合駒して取られてすぐ詰む2手までが無駄合い）（v72）
-  const realMax = others.length ? Math.max(...others.map((x) => x.left)) : 0;
-  const real = res.filter((x) => !x.cap || x.left > realMax + 2);
-  if (!real.length) return { left: 0, reply: null }; // 受けが無駄合いしかない：詰み
-  // いちばん長く逃れる受け（同じ手数なら合駒でない手）を応手にする
-  real.sort((a, b) => b.left - a.left || (a.d.drop ? 1 : 0) - (b.d.drop ? 1 : 0));
-  return { left: real[0].left, reply: real[0].d };
+  const realMax = others.length ? Math.max(...others.map((x) => x.left)) : null;
+  // 無駄合いの見分け方（Akitackの定義：合駒してそれが直後に取られ、手数がその2手しか伸びない）
+  // 1) ほかの受け（合駒でない手）より2手しか長くならない
+  // 2) 王手をかけた駒がそのまま合駒を取る（▲８五香 △８四角 ▲同香）とき、その升へ最初から指す手（▲８四香）が指せるなら無駄合い（v73）。
+  //    取ったあとの局面は、最初からその升へ指した局面より攻め方の持ち駒が多いだけなので、合駒は2手延ばすだけになる
+  for (const x of res) {
+    if (!x.cap) continue;
+    if (realMax != null && x.left <= realMax + 2) { x.futile = true; continue; }
+    if (!pre || !atk || !x.capMove || x.capMove.from !== atk.to) continue;
+    const to = x.d.to;
+    const cands = atk.drop ? [{ drop: atk.drop, to }] : [{ from: atk.from, to, promote: false }, { from: atk.from, to, promote: true }];
+    if (cands.some((m) => { try { return pre.isLegal(m); } catch { return false; } })) x.futile = true;
+  }
+  const real = res.filter((x) => !x.futile);
+  if (real.length) {
+    // いちばん長く逃れる受け（同じ手数なら合駒でない手）を応手にする
+    real.sort((a, b) => b.left - a.left || (a.d.drop ? 1 : 0) - (b.d.drop ? 1 : 0));
+    return { left: real[0].left, reply: real[0].d };
+  }
+  // 受けが無駄合いしかない：無駄合いを指して続ける。その合駒と取る手の2手は手数に数えない（v73。v72までは「詰みました」で終えていた）
+  res.sort((a, b) => b.left - a.left);
+  if (res[0].left <= 2) return { left: 0, reply: null }; // 合駒を取れば詰む：無駄合いしかないので詰み
+  return { left: res[0].left - 2, reply: res[0].d, futile: true };
 }
 
 async function finishMate(ok, msg) {
