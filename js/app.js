@@ -2,7 +2,7 @@ import {
   Position, STARTPOS, SENTE, GOTE, HAND_ORDER, PIECE_CHAR, colorOf, typeOf,
   moveToUsi, usiToMove, moveToJa, sameMove, KAN,
 } from './shogi.js';
-import { pvFutile, capturesDrop } from './mate.js';
+import { pvFutile, capturesDrop, captureMates, onlyFutileDrops, trimFutileTail } from './mate.js';
 import { parseGameText, toKif, decodeBytes } from './kif.js';
 import { Engine } from './engine.js';
 import { AiPlayer, LEVELS, STRATEGIES, CASTLES, castleFits } from './ai.js';
@@ -1365,7 +1365,8 @@ async function solveTsume(it, pr) {
     if (state.practice !== pr || pr.item !== it) return r;
     const l = r && r.lines[0];
     if (l && l.mate != null && l.mate > 0 && l.mate <= it.mateIn && l.pv.length >= l.mate) {
-      it.solution = l.pv.slice(0, l.mate);
+      // 読み筋の終わりの無駄合い（▲５一龍 △４一飛 ▲４二金打 など）は正解手順に入れない（v76）
+      it.solution = trimFutileTail(new Position(it.sfen), l.pv.slice(0, l.mate));
       it.solOk = true;
       return r;
     }
@@ -1671,6 +1672,12 @@ async function answerMate(mv) {
     finishMate(false, '詰将棋では、攻める側は毎回王手をかけます');
     return;
   }
+  // 受けが取れば即詰みの合駒（無駄合い）しかなければ、ここで詰み（v76）
+  if (ptype(it) === 'tsume' && onlyFutileDrops(after)) {
+    if (pr.judge) await pr.judge;
+    finishMate(true, '詰みました！（残る受けは無駄合いだけです）');
+    return;
+  }
   if (pr.judge) { await pr.judge; pr.judge = null; } // 裏の計算が終わるのを待ってからエンジンを使う
   if (state.practice !== pr || pr.item !== it) return;
   const used = state.game.moves.length; // ここまでの手数（攻め方の手を含む）
@@ -1681,11 +1688,16 @@ async function answerMate(mv) {
   // 確かめた正解手順どおりに進んでいるあいだは、エンジンで読み直さずに受け方も正解手順の手を指す
   // （エンジンは長手数の詰みを短い時間で読み切れず、正しい手を「詰みがなくなりました」と判定することがあるため）。
   // ただし正解手順の受けが無駄合い（打った合駒を次の手で取る）なら使わず、読み直す
-  const sol = it.solOk ? it.solution : [];
+  const sol = it.solOk ? trimFutileTail(new Position(it.sfen), it.solution) : [];
   if (sol.length > used && state.game.moves.every((m, i) => moveToUsi(m.move) === sol[i])) {
     const sm = usiToMove(sol[used]);
     const nx = sol[used + 1] ? usiToMove(sol[used + 1]) : null;
-    if (after.isLegal(sm) && !(sm.drop && nx && !nx.drop && nx.to === sm.to)) reply = sm;
+    if (after.isLegal(sm) && !(sm.drop && nx && !nx.drop && nx.to === sm.to)) {
+      // 正解手順の受けが合駒で、それを取っても詰むなら無駄合いなので使わない（v76）
+      const p2 = after.clone();
+      p2.applyMove(sm);
+      if (!(sm.drop && captureMates(p2, sm.to))) reply = sm;
+    }
   }
   if (!reply) {
     renderCandidates([], '判定しています…');
@@ -1743,6 +1755,9 @@ async function mateWithoutFutile(after, attacker, pr, pre, atk) {
     const l2 = r2 && r2.lines[0];
     if (!(l2 && l2.mate != null && l2.mate > 0)) return { escape: true };
     const cap = capturesDrop(d, l2.pv);
+    // 読み筋が合駒を取らない別の詰みでも、合駒を取って即詰むなら取る手の読み筋として扱う（v76）
+    const cm = !cap && d.drop ? captureMates(p2, d.to) : null;
+    if (cm) { res.push({ d, raw: 2, left: 2, cap: true, capMove: cm }); continue; }
     res.push({ d, raw: 1 + l2.mate, left: 1 + l2.mate - 2 * pvFutile(p2, l2.pv, attacker), cap, capMove: cap ? usiToMove(l2.pv[0]) : null });
   }
   // 手数は、読み筋の中の無駄合い（打った駒をすぐ取られる）を2手ずつ引いた left で比べる（v71）
@@ -1806,7 +1821,7 @@ async function finishMate(ok, msg) {
     const upd = { ...it, tries: it.tries + 1, correct: it.correct + (ok ? 1 : 0), box: ok ? Math.min(MASTERED, it.box + 1) : 0, lastAt: Date.now() };
     try { await putProblem(upd); pr.queue[pr.idx] = upd; } catch { /* 無視 */ }
   }
-  const sol = pvToJa(new Position(it.sfen), it.solution || [], it.prevTo, 20).join(' ');
+  const sol = pvToJa(new Position(it.sfen), ptype(it) === 'tsume' ? trimFutileTail(new Position(it.sfen), it.solution || []) : (it.solution || []), it.prevTo, 20).join(' ');
   $('practiceInfo').textContent = `${PTYPE[ptype(it)]} ${pr.idx + 1}/${pr.queue.length}　${ok ? '正解！ ' : ''}${msg}` + (ok || !sol ? '' : `。正解手順: ${sol}`);
   $('btnPracticeShow').classList.add('hidden');
   $('btnPracticeNext').classList.remove('hidden');
