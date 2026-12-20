@@ -2,7 +2,8 @@ import {
   Position, STARTPOS, SENTE, GOTE, HAND_ORDER, PIECE_CHAR, colorOf, typeOf,
   moveToUsi, usiToMove, moveToJa, sameMove, KAN,
 } from './shogi.js';
-import { pvFutile, capturesDrop, captureMates, onlyFutileDrops, trimFutileTail } from './mate.js';
+import { pvFutile, capturesDrop } from './mate.js';
+import { plainUsi } from './tsume.js';
 import { parseGameText, toKif, decodeBytes } from './kif.js';
 import { Engine } from './engine.js';
 import { AiPlayer, LEVELS, STRATEGIES, CASTLES, castleFits } from './ai.js';
@@ -1327,58 +1328,45 @@ async function loadTsume() {
   if (tsumeCache) return tsumeCache;
   const res = await fetch('tsume/tsume.txt');
   if (!res.ok) throw new Error('詰将棋集を読み込めませんでした');
-  const out = { 3: [], 5: [], 7: [], 9: [], 11: [] };
+  // 各行: 手数 \t SFEN \t 正解手順（USI。! は無駄合い） \t 無駄合いを除いた手数（tools/solve_tsume.mjs で作る。v77）
+  const out = { 3: [], 5: [], 7: [], 9: [], 11: [], bySfen: new Map() };
   for (const line of (await res.text()).split('\n')) {
-    const [n, sfen] = line.split('\t');
-    if (sfen && out[n]) out[n].push(sfen);
+    const [n, sfen, pv, counted] = line.split('\t');
+    if (!sfen || !out[n] || !pv) continue;
+    const e = { n: Number(n), sfen, solution: pv.split(' '), counted: Number(counted) };
+    out[n].push(e);
+    out.bySfen.set(sfen, e);
   }
   tsumeCache = out;
   return out;
 }
 
+// 問題集の正解手順・手数を問題の記録に写す（前の版の記録は、エンジンで求めた手順や元の手数のままなので）
+function withTsumeData(x, e) {
+  return { ...x, mateIn: e.n, solution: e.solution, counted: e.counted, solOk: true, solV: 77 };
+}
+
 async function startTsume(n) {
-  if (!state.engineReady) { toast('エンジンの準備ができてから始めてください'); return; }
   let book;
   try { book = await loadTsume(); } catch (e) { toast(e.message); return; }
   let done = [];
-  try { done = (await getAllProblems()).filter((x) => x.type === 'tsume' && x.mateIn === n); } catch { /* 無視 */ }
+  try {
+    // 新しい問題集にない問題（ソルバーで解けなかったもの）は出さない
+    done = (await getAllProblems()).filter((x) => x.type === 'tsume')
+      .map((x) => { const e = book.bySfen.get(x.sfen.replace(/ \d+$/, '')); return e ? withTsumeData(x, e) : null; })
+      .filter((x) => x && x.mateIn === n);
+  } catch { /* 無視 */ }
   const byId = new Map(done.map((x) => [x.id, x]));
   // 間違えた問題を最大3問、残りはまだ解いていない問題からランダムに
-  const retry = done.filter((x) => x.box === 0 && x.tries > 0 && !tsumeSkips().has(x.id)).sort(() => Math.random() - 0.5).slice(0, 3);
-  const skip = tsumeSkips();
-  const fresh = book[n].filter((sf) => !byId.has('tsume:' + sf) && !skip.has('tsume:' + sf)).sort(() => Math.random() - 0.5).slice(0, 10 - retry.length);
-  const queue = [...retry, ...fresh.map((sf) => ({
-    id: 'tsume:' + sf, type: 'tsume', sfen: sf + ' 1', mateIn: n, prevTo: null, box: 0, tries: 0, correct: 0, lastAt: 0,
-  }))];
+  const retry = done.filter((x) => x.box === 0 && x.tries > 0).sort(() => Math.random() - 0.5).slice(0, 3);
+  const fresh = book[n].filter((e) => !byId.has('tsume:' + e.sfen)).sort(() => Math.random() - 0.5).slice(0, 10 - retry.length);
+  const queue = [...retry, ...fresh.map((e) => withTsumeData({
+    id: 'tsume:' + e.sfen, type: 'tsume', sfen: e.sfen + ' 1', prevTo: null, box: 0, tries: 0, correct: 0, lastAt: 0,
+  }, e))];
   if (!queue.length) { toast('この手数の問題は全部解きました'); return; }
   beginPractice(queue, 'tsume');
 }
 const ptype = (x) => x.type || 'mistake';
-// 詰将棋の正解手順を求めて確かめる。エンジンの詰みの読み筋が問題の手数以内で最後まであるときだけ正解手順にする
-// （1.5秒の読みでは長手数の詰みを読み切れず、詰まない読み筋が「正解手順」として出ていた）。
-// 2秒→6秒で読み切れなければ、この端末では判定できない問題として覚えて飛ばす
-const TSUME_SKIP_KEY = 'shogi-app:tsumeSkip';
-function tsumeSkips() { try { return new Set(JSON.parse(localStorage.getItem(TSUME_SKIP_KEY) || '[]')); } catch { return new Set(); } }
-async function solveTsume(it, pr) {
-  for (const go of ['go movetime 2000', 'go movetime 6000']) {
-    const r = await engine.searchOnce({ sfen: it.sfen, multipv: 1, go });
-    if (state.practice !== pr || pr.item !== it) return r;
-    const l = r && r.lines[0];
-    if (l && l.mate != null && l.mate > 0 && l.mate <= it.mateIn && l.pv.length >= l.mate) {
-      // 読み筋の終わりの無駄合い（▲５一龍 △４一飛 ▲４二金打 など）は正解手順に入れない（v76）
-      it.solution = trimFutileTail(new Position(it.sfen), l.pv.slice(0, l.mate));
-      it.solOk = true;
-      return r;
-    }
-  }
-  try { const sk = tsumeSkips(); sk.add(it.id); localStorage.setItem(TSUME_SKIP_KEY, JSON.stringify([...sk])); } catch { /* 無視 */ }
-  if (state.practice === pr && pr.item === it && (pr.phase === 'ask' || pr.phase === 'judging')) {
-    toast('この問題はエンジンで詰みを読み切れなかったので飛ばしました（正しく判定できないため）', 3500);
-    pr.idx--; pr.queue.splice(pr.idx + 1, 1); // この問題を列から外して、同じ番号で次の問題へ
-    nextPractice();
-  }
-  return null;
-}
 // 悪手のやり直しで、実戦の手が最善からこれ以内なら悪手ではなかったとして問題から外す
 const MISTAKE_MIN_LOSS = 30;
 
@@ -1424,8 +1412,15 @@ async function openPracticeMenu() {
   const cnt = (t) => probs.filter((x) => (t === 'all' || ptype(x) === t) && x.box < MASTERED).length;
   // 詰将棋集の進み具合
   let solved = {};
-  try { for (const x of (await getAllProblems()).filter((y) => y.type === 'tsume' && y.correct > 0)) solved[x.mateIn] = (solved[x.mateIn] || 0) + 1; } catch { /* 無視 */ }
-  for (const n of [3, 5, 7, 9, 11]) $(`btnTs${n}`).textContent = `${n}手詰め（正解 ${solved[n] || 0}/1500）`;
+  let book = null;
+  try { book = await loadTsume(); } catch { /* 無視 */ }
+  try {
+    for (const x of (await getAllProblems()).filter((y) => y.type === 'tsume' && y.correct > 0)) {
+      const e = book && book.bySfen.get(x.sfen.replace(/ \d+$/, ''));
+      if (e) solved[e.n] = (solved[e.n] || 0) + 1; // 手数は新しい問題集のもので数える
+    }
+  } catch { /* 無視 */ }
+  for (const n of [3, 5, 7, 9, 11]) $(`btnTs${n}`).textContent = `${n}手詰め（正解 ${solved[n] || 0}/${book ? book[n].length : '?'}）`;
   $('btnPmMistake').textContent = `自分の悪手のやり直し（${cnt('mistake')}問）`;
   $('btnPmNext').textContent = `次の一手（${cnt('next')}問）`;
   $('btnPmMate').textContent = `詰み筋（${cnt('mate')}問）`;
@@ -1523,8 +1518,9 @@ function nextPractice() {
   if (isMateType(it)) {
     pr.judge = null;
     if (ptype(it) === 'tsume') {
-      // 正解手順を裏で解いて確かめておく。読み切れない問題は飛ばす
-      if (!it.solOk) pr.judge = solveTsume(it, pr);
+      // 正解手順は問題集に入っている（ソルバーで解いたもの）。判定もソルバーで行うのでエンジンは使わない（v77）
+      pr.tsumeCount = 0;
+      pr.tsumeFutile = 0;
       $('practiceInfo').textContent = `${no}　${it.mateIn}手詰め（${turnJa}の番）。王手の連続で詰ませてください`;
     } else {
       $('practiceInfo').textContent = `${no}　${turnJa}の番。${it.mateIn}手で詰ませてください`;
@@ -1672,12 +1668,7 @@ async function answerMate(mv) {
     finishMate(false, '詰将棋では、攻める側は毎回王手をかけます');
     return;
   }
-  // 受けが取れば即詰みの合駒（無駄合い）しかなければ、ここで詰み（v76）
-  if (ptype(it) === 'tsume' && onlyFutileDrops(after)) {
-    if (pr.judge) await pr.judge;
-    finishMate(true, '詰みました！（残る受けは無駄合いだけです）');
-    return;
-  }
+  if (ptype(it) === 'tsume') { await answerTsume(mv, after, ps[ps.length - 2], no); return; }
   if (pr.judge) { await pr.judge; pr.judge = null; } // 裏の計算が終わるのを待ってからエンジンを使う
   if (state.practice !== pr || pr.item !== it) return;
   const used = state.game.moves.length; // ここまでの手数（攻め方の手を含む）
@@ -1688,15 +1679,13 @@ async function answerMate(mv) {
   // 確かめた正解手順どおりに進んでいるあいだは、エンジンで読み直さずに受け方も正解手順の手を指す
   // （エンジンは長手数の詰みを短い時間で読み切れず、正しい手を「詰みがなくなりました」と判定することがあるため）。
   // ただし正解手順の受けが無駄合い（打った合駒を次の手で取る）なら使わず、読み直す
-  const sol = it.solOk ? trimFutileTail(new Position(it.sfen), it.solution) : [];
+  const sol = it.solOk ? it.solution : [];
   if (sol.length > used && state.game.moves.every((m, i) => moveToUsi(m.move) === sol[i])) {
     const sm = usiToMove(sol[used]);
     const nx = sol[used + 1] ? usiToMove(sol[used + 1]) : null;
     if (after.isLegal(sm) && !(sm.drop && nx && !nx.drop && nx.to === sm.to)) {
       // 正解手順の受けが合駒で、それを取っても詰むなら無駄合いなので使わない（v76）
-      const p2 = after.clone();
-      p2.applyMove(sm);
-      if (!(sm.drop && captureMates(p2, sm.to))) reply = sm;
+      reply = sm;
     }
   }
   if (!reply) {
@@ -1735,6 +1724,78 @@ async function answerMate(mv) {
   update();
   const rest = it.mateIn + (pr.futCredit || 0) - state.game.moves.length;
   $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${rest}手${pr.futCredit ? '、無駄合いの2手は数えません' : ''}）`;
+  renderCandidates([], '続けて指してください');
+}
+
+// 詰将棋の判定（v77）：王手の連続だけで読む詰将棋ソルバー（js/tsume.js）を使う
+// エンジンの詰み手数は、王手でない手を含む読み筋や無駄合いを含んだ手数なので、詰将棋の判定には使わない
+// 手数は無駄合い（合駒してすぐ取られ、2手しか伸びない。打つ合駒も駒を動かす合駒も）を除いて数える
+const TSUME_CAP = 100000; // ソルバーの読みの上限（局面の数）
+let tsumeWorker = null;
+let tsumeSeq = 0;
+const tsumeWait = new Map();
+function tsumeAsk(msg) {
+  if (!tsumeWorker) {
+    tsumeWorker = new Worker('js/tsume_worker.js', { type: 'module' });
+    tsumeWorker.onmessage = (ev) => {
+      const f = tsumeWait.get(ev.data.id);
+      if (f) { tsumeWait.delete(ev.data.id); f(ev.data); }
+    };
+    tsumeWorker.onerror = (e) => {
+      console.error(e);
+      for (const f of tsumeWait.values()) f({ limit: true, error: 'worker' });
+      tsumeWait.clear();
+      tsumeWorker = null;
+    };
+  }
+  const id = ++tsumeSeq;
+  return new Promise((resolve) => { tsumeWait.set(id, resolve); tsumeWorker.postMessage({ ...msg, id }); });
+}
+
+async function answerTsume(mv, after, before, no) {
+  const pr = state.practice;
+  const it = pr.item;
+  const used = state.game.moves.length; // 指した手の数（攻め方のこの手を含む）
+  if (used === 1) { pr.tsumeCount = 0; pr.tsumeFutile = 0; }
+  const counted = (pr.tsumeCount || 0) + 1; // 無駄合いを除いて数えた、この手までの手数
+  const left = it.counted - counted; // 受け方の手を含めて、残りの手数の上限（0 なら、この手で詰んでいないといけない）
+  let reply = null;
+  let futile = false;
+  const sol = it.solution || [];
+  const onSol = sol.length >= used && state.game.moves.every((m, i) => moveToUsi(m.move) === plainUsi(sol[i]));
+  if (onSol && sol.length === used) {
+    // 正解手順の最後の手：受けは無駄合いだけ（詰みはこの前に判定済み）
+    finishMate(true, '詰みました！（残る受けは無駄合いだけです）');
+    return;
+  }
+  if (onSol) {
+    // 正解手順どおりなら、受け方も正解手順の手を指す
+    reply = usiToMove(plainUsi(sol[used]));
+    futile = sol[used].endsWith('!');
+  } else {
+    renderCandidates([], '判定しています…（正解手順と違う手なので読んでいます）');
+    // 「受けが無駄合いだけ（＝詰み）」を見分けるには2手以上読む
+    const r = await tsumeAsk({ problem: it.id, sfen: after.toSfen(), prevSfen: before.toSfen(), prevMove: moveToUsi(mv), maxLeft: Math.max(left, 2), cap: TSUME_CAP });
+    if (state.practice !== pr || pr.item !== it) return;
+    if (r.limit) { finishMate(false, 'この手は正解手順と違い、残りの手数で詰むかどうか読み切れませんでした'); return; }
+    if (r.value === 0) { finishMate(true, '詰みました！（残る受けは無駄合いだけです）'); return; }
+    if (r.value == null || r.value > left || !r.move) { finishMate(false, 'この手では、残りの手数で詰みません'); return; }
+    reply = usiToMove(r.move);
+    futile = r.futile;
+  }
+  // 無駄合いは、合駒とそれを取る手の2手を数えない
+  if (futile) pr.tsumeFutile = (pr.tsumeFutile || 0) + 1;
+  pr.tsumeCount = futile ? counted - 1 : counted + 1;
+  await new Promise((r) => setTimeout(r, 400));
+  if (state.practice !== pr || pr.item !== it) return;
+  if (!after.isLegal(reply)) { finishMate(false, '判定できませんでした'); return; }
+  sound();
+  state.game.moves.push({ move: reply, comment: '' });
+  state.cursor = state.game.moves.length;
+  pr.phase = 'ask';
+  update();
+  const rest = it.counted - pr.tsumeCount;
+  $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${rest}手${pr.tsumeFutile ? '。無駄合いとそれを取る手の2手は数えません' : ''}）`;
   renderCandidates([], '続けて指してください');
 }
 
@@ -1821,7 +1882,7 @@ async function finishMate(ok, msg) {
     const upd = { ...it, tries: it.tries + 1, correct: it.correct + (ok ? 1 : 0), box: ok ? Math.min(MASTERED, it.box + 1) : 0, lastAt: Date.now() };
     try { await putProblem(upd); pr.queue[pr.idx] = upd; } catch { /* 無視 */ }
   }
-  const sol = pvToJa(new Position(it.sfen), ptype(it) === 'tsume' ? trimFutileTail(new Position(it.sfen), it.solution || []) : (it.solution || []), it.prevTo, 20).join(' ');
+  const sol = pvToJa(new Position(it.sfen), (it.solution || []).map(plainUsi), it.prevTo, 30).join(' ');
   $('practiceInfo').textContent = `${PTYPE[ptype(it)]} ${pr.idx + 1}/${pr.queue.length}　${ok ? '正解！ ' : ''}${msg}` + (ok || !sol ? '' : `。正解手順: ${sol}`);
   $('btnPracticeShow').classList.add('hidden');
   $('btnPracticeNext').classList.remove('hidden');
@@ -3026,7 +3087,7 @@ function handleBack() {
 }
 
 async function main() {
-  if (new URLSearchParams(location.search).has('debug')) { self.__shogiState = state; self.__engine = engine; self.__playMove = playMove; self.__mateWithoutFutile = mateWithoutFutile; } // 動作確認用
+  if (new URLSearchParams(location.search).has('debug')) { self.__shogiState = state; self.__engine = engine; self.__playMove = playMove; self.__mateWithoutFutile = mateWithoutFutile; self.__beginPractice = beginPractice; self.__loadTsume = loadTsume; self.__withTsumeData = withTsumeData; } // 動作確認用
   checkEmbedded();
   unlockAudio();
   restore();

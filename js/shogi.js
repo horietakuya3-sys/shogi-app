@@ -37,7 +37,7 @@ function make(type, color) { // type: 'P' or '+P'
 }
 
 const GOLD = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, 0]];
-const STEP = {
+export const STEP = {
   P: [[-1, 0]],
   N: [[-2, -1], [-2, 1]],
   S: [[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 1]],
@@ -46,7 +46,7 @@ const STEP = {
   '+B': [[-1, 0], [0, -1], [0, 1], [1, 0]],
   '+R': [[-1, -1], [-1, 1], [1, -1], [1, 1]],
 };
-const SLIDE = {
+export const SLIDE = {
   L: [[-1, 0]],
   B: [[-1, -1], [-1, 1], [1, -1], [1, 1]],
   R: [[-1, 0], [0, -1], [0, 1], [1, 0]],
@@ -54,6 +54,25 @@ const SLIDE = {
   '+R': [[-1, 0], [0, -1], [0, 1], [1, 0]],
 };
 const PROMOTABLE = new Set(['P', 'L', 'N', 'S', 'B', 'R']);
+// 利きを逆にたどる表：[a, b, その向きに動ける駒の種類]
+const STEP_REV = (() => {
+  const m = new Map();
+  for (const [t, steps] of Object.entries(STEP)) for (const [a, b] of steps) {
+    const k = `${a},${b}`;
+    if (!m.has(k)) m.set(k, [a, b, new Set()]);
+    m.get(k)[2].add(t);
+  }
+  return [...m.values()];
+})();
+const SLIDE_REV = (() => {
+  const m = new Map();
+  for (const [t, slides] of Object.entries(SLIDE)) for (const [a, b] of slides) {
+    const k = `${a},${b}`;
+    if (!m.has(k)) m.set(k, [a, b, new Set()]);
+    m.get(k)[2].add(t);
+  }
+  return [...m.values()];
+})();
 
 function inZone(row, color) {
   return color === SENTE ? row <= 2 : row >= 6;
@@ -139,8 +158,32 @@ export class Position {
     return this.board.indexOf(k);
   }
 
-  // マスtoが color 側の駒に利かされているか
+  // マスtoが color 側の駒に利かされているか（to から逆向きに駒を探す。詰将棋ソルバーで何万回も呼ぶので速くしてある）
   attacked(to, color) {
+    const tr = Math.floor(to / 9), tc = to % 9;
+    const dir = color === SENTE ? 1 : -1;
+    for (const [a, b, types] of STEP_REV) {
+      const r = tr - a * dir, c = tc - b;
+      if (r < 0 || r > 8 || c < 0 || c > 8) continue;
+      const pc = this.board[r * 9 + c];
+      if (pc && colorOf(pc) === color && types.has(typeOf(pc))) return true;
+    }
+    for (const [a, b, types] of SLIDE_REV) {
+      let r = tr - a * dir, c = tc - b;
+      while (r >= 0 && r <= 8 && c >= 0 && c <= 8) {
+        const pc = this.board[r * 9 + c];
+        if (pc) {
+          if (colorOf(pc) === color && types.has(typeOf(pc))) return true;
+          break;
+        }
+        r -= a * dir; c -= b;
+      }
+    }
+    return false;
+  }
+
+  // 前の実装（全マスの駒から利きを調べる）。テストで新しい実装と比べるために残す
+  attackedSlow(to, color) {
     const tr = Math.floor(to / 9), tc = to % 9;
     const dir = color === SENTE ? 1 : -1; // 攻め方の前方向の符号反転用
     // 攻め方の駒から見て (dr,dc) の位置に to があるか → to から逆方向を見る
@@ -184,7 +227,7 @@ export class Position {
   }
 
   // 自玉の安全を考えない指し手
-  pseudoMoves() {
+  pseudoMoves(withDrops = true) {
     const moves = [];
     const me = this.turn, dir = me === SENTE ? 1 : -1;
     for (let i = 0; i < 81; i++) {
@@ -218,6 +261,7 @@ export class Position {
         }
       }
     }
+    if (!withDrops) return moves;
     // 打つ手
     const hand = this.hands[me];
     const pawnFiles = new Set();
