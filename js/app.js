@@ -1557,7 +1557,8 @@ function nextPractice() {
     }
   }
   $('btnPracticeShow').classList.remove('hidden');
-  $('btnPracticeNext').classList.add('hidden');
+  // 詰将棋は解いている途中でも次の問題へ進める（v78）
+  $('btnPracticeNext').classList.toggle('hidden', ptype(it) !== 'tsume');
   $('btnPracticeRetry').classList.add('hidden');
   $('btnPracticeExplore').classList.add('hidden');
   pr.beforeExplore = null;
@@ -1662,13 +1663,8 @@ async function answerMate(mv) {
   const ps = positions();
   const after = ps[ps.length - 1];
   const no = `${PTYPE[ptype(it)]} ${pr.idx + 1}/${pr.queue.length}`;
-  if (!after.legalMoves().length && after.inCheck()) { finishMate(true, '詰みました！'); return; }
-  if (ptype(it) === 'tsume' && !after.inCheck()) {
-    if (pr.judge) await pr.judge;
-    finishMate(false, '詰将棋では、攻める側は毎回王手をかけます');
-    return;
-  }
   if (ptype(it) === 'tsume') { await answerTsume(mv, after, ps[ps.length - 2], no); return; }
+  if (!after.legalMoves().length && after.inCheck()) { finishMate(true, '詰みました！'); return; }
   if (pr.judge) { await pr.judge; pr.judge = null; } // 裏の計算が終わるのを待ってからエンジンを使う
   if (state.practice !== pr || pr.item !== it) return;
   const used = state.game.moves.length; // ここまでの手数（攻め方の手を含む）
@@ -1752,36 +1748,39 @@ function tsumeAsk(msg) {
   return new Promise((resolve) => { tsumeWait.set(id, resolve); tsumeWorker.postMessage({ ...msg, id }); });
 }
 
+// 1手ごとの正解・不正解は出さない（v78。Akitack の希望）。受け方はソルバーでいちばん長い受けを指し、
+// 詰んだときに、正解手順より手数が長ければ「より短い手数の手順があります」と伝える
 async function answerTsume(mv, after, before, no) {
   const pr = state.practice;
   const it = pr.item;
   const used = state.game.moves.length; // 指した手の数（攻め方のこの手を含む）
   if (used === 1) { pr.tsumeCount = 0; pr.tsumeFutile = 0; }
   const counted = (pr.tsumeCount || 0) + 1; // 無駄合いを除いて数えた、この手までの手数
-  const left = it.counted - counted; // 受け方の手を含めて、残りの手数の上限（0 なら、この手で詰んでいないといけない）
+  if (!after.legalMoves().length) {
+    if (after.inCheck()) { finishTsume(counted); return; }
+  }
   let reply = null;
   let futile = false;
   const sol = it.solution || [];
   const onSol = sol.length >= used && state.game.moves.every((m, i) => moveToUsi(m.move) === plainUsi(sol[i]));
-  if (onSol && sol.length === used) {
-    // 正解手順の最後の手：受けは無駄合いだけ（詰みはこの前に判定済み）
-    finishMate(true, '詰みました！（残る受けは無駄合いだけです）');
-    return;
-  }
+  if (onSol && sol.length === used) { finishTsume(counted); return; } // 正解手順の最後：受けは無駄合いだけ
   if (onSol) {
     // 正解手順どおりなら、受け方も正解手順の手を指す
     reply = usiToMove(plainUsi(sol[used]));
     futile = sol[used].endsWith('!');
-  } else {
-    renderCandidates([], '判定しています…（正解手順と違う手なので読んでいます）');
-    // 「受けが無駄合いだけ（＝詰み）」を見分けるには2手以上読む
-    const r = await tsumeAsk({ problem: it.id, sfen: after.toSfen(), prevSfen: before.toSfen(), prevMove: moveToUsi(mv), maxLeft: Math.max(left, 2), cap: TSUME_CAP });
+  } else if (after.inCheck()) {
+    renderCandidates([], '受け方が考えています…');
+    // 受けが無駄合いだけ（＝詰み）かを見分けるため、2手以上は読む
+    const r = await tsumeAsk({ problem: it.id, sfen: after.toSfen(), prevSfen: before.toSfen(), prevMove: moveToUsi(mv), maxLeft: Math.max(it.counted - counted, 2), cap: TSUME_CAP });
     if (state.practice !== pr || pr.item !== it) return;
-    if (r.limit) { finishMate(false, 'この手は正解手順と違い、残りの手数で詰むかどうか読み切れませんでした'); return; }
-    if (r.value === 0) { finishMate(true, '詰みました！（残る受けは無駄合いだけです）'); return; }
-    if (r.value == null || r.value > left || !r.move) { finishMate(false, 'この手では、残りの手数で詰みません'); return; }
-    reply = usiToMove(r.move);
-    futile = r.futile;
+    if (r.value === 0) { finishTsume(counted); return; }
+    if (!r.limit && r.move) { reply = usiToMove(r.move); futile = r.value != null && r.futile; }
+  }
+  if (!reply) {
+    // 王手でない手のあとや、読み切れないとき・詰まなくなったときは、エンジンの手で受ける（詰みがなくなっても知らせない）
+    reply = await defenderMove(after);
+    if (state.practice !== pr || pr.item !== it) return;
+    if (!reply) { finishMate(false, '受け方に指せる手がありません'); return; }
   }
   // 無駄合いは、合駒とそれを取る手の2手を数えない
   if (futile) pr.tsumeFutile = (pr.tsumeFutile || 0) + 1;
@@ -1794,9 +1793,30 @@ async function answerTsume(mv, after, before, no) {
   state.cursor = state.game.moves.length;
   pr.phase = 'ask';
   update();
-  const rest = it.counted - pr.tsumeCount;
-  $('practiceInfo').textContent = `${no}　正しい手です。続けて詰ませてください（残り${rest}手${pr.tsumeFutile ? '。無駄合いとそれを取る手の2手は数えません' : ''}）`;
+  $('practiceInfo').textContent = `${no}　${it.mateIn}手詰め。続けて指してください`;
   renderCandidates([], '続けて指してください');
+}
+
+// 詰んだとき：無駄合いを除いた手数が正解手順より長ければ、短い手順があることを伝える
+function finishTsume(counted) {
+  const it = state.practice.item;
+  const fut = state.practice.tsumeFutile ? '（無駄合いとそれを取る手は手数に数えません）' : '';
+  if (counted <= it.counted) finishMate(true, '詰みました！' + fut);
+  else finishMate(false, `詰みました。ただ、より短い手数の手順があります${fut}`);
+}
+
+// 受け方の手（ソルバーで決められないとき）：エンジンの最善手。エンジンが使えなければ合法手の1つ目
+async function defenderMove(pos) {
+  const ms = pos.legalMoves();
+  if (!ms.length) return null;
+  if (state.engineReady) {
+    try {
+      const r = await engine.searchOnce({ sfen: pos.toSfen(), multipv: 1, go: 'go movetime 500' });
+      const m = r && r.bestmove ? usiToMove(r.bestmove) : null;
+      if (m && pos.isLegal(m)) return m;
+    } catch { /* 無視 */ }
+  }
+  return ms[0];
 }
 
 // 受け方の手を1つずつ読み、無駄合いを除いた残りの手数がいちばん長い受けを選ぶ
