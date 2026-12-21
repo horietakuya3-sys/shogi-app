@@ -1557,6 +1557,7 @@ function nextPractice() {
     }
   }
   $('btnPracticeShow').classList.remove('hidden');
+  $('btnPracticeUndo').classList.add('hidden');
   // 詰将棋は解いている途中でも次の問題へ進める（v78）
   $('btnPracticeNext').classList.toggle('hidden', ptype(it) !== 'tsume');
   $('btnPracticeRetry').classList.add('hidden');
@@ -1754,7 +1755,17 @@ async function answerTsume(mv, after, before, no) {
   const pr = state.practice;
   const it = pr.item;
   const used = state.game.moves.length; // 指した手の数（攻め方のこの手を含む）
-  if (used === 1) { pr.tsumeCount = 0; pr.tsumeFutile = 0; }
+  if (used === 1) { pr.tsumeCount = 0; pr.tsumeFutile = 0; pr.tsumeHist = []; }
+  // 王手でない手は指せない（v79）：盤を戻して知らせる
+  if (!after.inCheck()) {
+    state.game.moves.pop();
+    state.cursor = state.game.moves.length;
+    pr.phase = 'ask';
+    update();
+    $('practiceInfo').textContent = `${no}　その手は王手ではありません`;
+    tsumeUndoButton();
+    return;
+  }
   const counted = (pr.tsumeCount || 0) + 1; // 無駄合いを除いて数えた、この手までの手数
   if (!after.legalMoves().length) {
     if (after.inCheck()) { finishTsume(counted); return; }
@@ -1782,6 +1793,8 @@ async function answerTsume(mv, after, before, no) {
     if (state.practice !== pr || pr.item !== it) return;
     if (!reply) { finishMate(false, '受け方に指せる手がありません'); return; }
   }
+  // 待ったで戻せるよう、この手を指す前の数え方を覚えておく
+  (pr.tsumeHist = pr.tsumeHist || []).push({ count: pr.tsumeCount || 0, futile: pr.tsumeFutile || 0 });
   // 無駄合いは、合駒とそれを取る手の2手を数えない
   if (futile) pr.tsumeFutile = (pr.tsumeFutile || 0) + 1;
   pr.tsumeCount = futile ? counted - 1 : counted + 1;
@@ -1795,6 +1808,29 @@ async function answerTsume(mv, after, before, no) {
   update();
   $('practiceInfo').textContent = `${no}　${it.mateIn}手詰め。続けて指してください`;
   renderCandidates([], '続けて指してください');
+  tsumeUndoButton();
+}
+
+// 詰将棋の「待った」：攻め方の手と受け方の応手を1組戻す（v79）
+function tsumeUndoButton() {
+  const pr = state.practice;
+  const on = !!pr && pr.item && ptype(pr.item) === 'tsume' && pr.phase === 'ask' && state.game.moves.length >= 2;
+  $('btnPracticeUndo').classList.toggle('hidden', !on);
+}
+function tsumeUndo() {
+  const pr = state.practice;
+  if (!pr || pr.phase !== 'ask' || ptype(pr.item) !== 'tsume' || state.game.moves.length < 2) return;
+  state.game.moves.splice(-2, 2);
+  state.cursor = state.game.moves.length;
+  state.selected = null;
+  const h = (pr.tsumeHist || []).pop() || { count: 0, futile: 0 };
+  pr.tsumeCount = h.count;
+  pr.tsumeFutile = h.futile;
+  update();
+  const no = `${PTYPE[ptype(pr.item)]} ${pr.idx + 1}/${pr.queue.length}`;
+  $('practiceInfo').textContent = `${no}　${pr.item.mateIn}手詰め。1手戻しました`;
+  renderCandidates([], '続けて指してください');
+  tsumeUndoButton();
 }
 
 // 詰んだとき：無駄合いを除いた手数が正解手順より長ければ、短い手順があることを伝える
@@ -1897,6 +1933,7 @@ async function finishMate(ok, msg) {
   const pr = state.practice;
   const it = pr.item;
   pr.phase = 'done';
+  $('btnPracticeUndo').classList.add('hidden');
   if (ok && !pr.retrying) pr.right++;
   if (!pr.retrying) {
     const upd = { ...it, tries: it.tries + 1, correct: it.correct + (ok ? 1 : 0), box: ok ? Math.min(MASTERED, it.box + 1) : 0, lastAt: Date.now() };
@@ -2650,6 +2687,7 @@ function endPractice() {
   engine.stop();
   $('practiceBar').classList.add('hidden');
   $('btnPracticeExplore').classList.add('hidden');
+  $('btnPracticeUndo').classList.add('hidden');
   const sv = state.saved;
   if (sv) {
     state.game = sv.game; state.branch = sv.branch; state.cursor = sv.cursor; state.flipped = sv.flipped;
@@ -2942,6 +2980,7 @@ function bindUi() {
   $('importInput').onchange = async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importData(await f.text()); };
   $('btnPracticeShow').onclick = () => revealPractice();
   $('btnPracticeNext').onclick = () => nextPractice();
+  $('btnPracticeUndo').onclick = () => tsumeUndo();
   $('btnPracticeRetry').onclick = () => retryPractice();
   $('btnPracticeEnd').onclick = () => endPractice();
   $('btnPracticeExplore').onclick = () => josekiExplore();
