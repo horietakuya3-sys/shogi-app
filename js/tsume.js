@@ -7,7 +7,8 @@
 // ・合駒（駒を打つ合駒も、盤上の駒を動かす合駒も）をして、それを直後に取られ、手数がその2手しか伸びないものは無駄合い。
 //   無駄合いの2手は手数に数えない
 //   1) 合駒でない受け（玉が逃げる・王手の駒を取る）があるとき：その受けより2手以内しか長くならない合駒
-//   2) 受けが合駒だけのとき：取ればすぐ詰む合駒（▲１一龍 △１二角 のような、取っても詰まない合駒は無駄合いではない）
+//   2) 受けが合駒だけのとき：取れば詰む合駒。取ったあとの受けがまた無駄合いだけなら、それも詰みとみる（v81）
+//      （▲１一龍 △１二角 ▲同龍 △同玉 のような、取っても詰まない合駒は無駄合いではない）
 //   3) 王手をかけた駒がそのまま合駒を取るとき、その升へ最初から指す手が指せるなら無駄合い（▲８五香 △８四角 ▲同香）
 // ・受け方の逆王手（王手をかけ返す手）には、攻め方は王手を外しながら王手をかけなければならない
 import { usiToMove, moveToUsi, typeOf, colorOf, STEP, SLIDE, SENTE } from './shogi.js';
@@ -148,14 +149,15 @@ export class TsumeSolver {
   // 受け方の手番（王手されている）：無駄合いを除いて数えた、詰みまでの手数（受け方の手を含む）がいちばん長い受け
   // 返り値 { value, move, futile, list }。value が NO_MATE なら d 手以内には詰まない（逃れ）
   defend(q, d, prevPos, prevMove) {
-    if (d < 2) return { value: this.hasEvasion(q) ? NO_MATE : 0, move: null, list: [] };
+    if (d < 2) return { value: this.hasEvasion(q) && !this.onlyFutile(q) ? NO_MATE : 0, move: null, list: [] };
     const ms = this.evasions(q);
     if (!ms.length) return { value: 0, move: null, list: [] };
     const list = [];
     for (const { m, c } of ms) {
       const block = isBlock(q, m);
-      // 無駄合いは2手数えないので、合駒のあとは2手多く読む
-      const a = this.attack(c, block ? d + 1 : d - 1);
+      let a = this.attack(c, d - 1);
+      // 無駄合いは2手数えないので、合駒のあとは2手多く読む。無駄合いになるのは直後に取るときだけなので、取る手だけを読む
+      if (a === NO_MATE && block) a = this.captureAttack(c, m.to, d + 1);
       if (a === NO_MATE) return { value: NO_MATE, move: m, list: [] };
       list.push({ m, c, block, v: 1 + a });
     }
@@ -166,7 +168,7 @@ export class TsumeSolver {
       x.futile = false;
       if (!x.block) continue;
       if (realMax == null) {
-        // 受けが合駒だけ：取ればすぐ詰む合駒だけが無駄合い
+        // 受けが合駒だけ：取れば詰む合駒だけが無駄合い
         if (x.v === 2 && this.captureMates(x.c, x.m.to)) { x.futile = true; x.eff = 0; }
         continue;
       }
@@ -184,13 +186,30 @@ export class TsumeSolver {
     return { value: best.eff, move: best.m, futile: best.futile, list };
   }
 
-  // 合駒 to を取って即詰みにできるか
+  // 合駒 to を取る王手から、d 手以内で詰む最短手数。詰まなければ NO_MATE
+  captureAttack(c, to, d) {
+    let best = NO_MATE;
+    for (const { m, q: r } of this.checks(c)) {
+      if (m.drop || m.to !== to) continue;
+      const v = this.defendValue(r, d - 1, c, m);
+      if (v + 1 <= d && v + 1 < best) best = v + 1;
+    }
+    return best;
+  }
+
+  // 合駒 to を取って詰みにできるか。取ったあとの受けがまた無駄合いだけのときも詰み（▲１一龍 △２一角 ▲同龍 △３一金 ▲同龍）
   captureMates(c, to) {
     for (const { m, q: r } of this.checks(c)) {
       if (m.drop || m.to !== to) continue;
-      if (!this.evasions(r).length) return true;
+      if (!this.hasEvasion(r) || this.onlyFutile(r)) return true;
     }
     return false;
+  }
+
+  // 受けが、取れば詰む合駒だけか（＝詰みとみる）。合駒でない受けや、取っても詰まない合駒が1つでもあれば false
+  onlyFutile(q) {
+    const ms = this.evasions(q);
+    return ms.every(({ m }) => isBlock(q, m)) && ms.every(({ m, c }) => this.captureMates(c, m.to));
   }
 
   // 合駒を取る王手で、最短の詰み（a 手）になるか

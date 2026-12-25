@@ -569,7 +569,7 @@ async function startPlay(cfg, fromHere) {
   const players = cfg.players.map((p, side) => {
     if (p.type === 'ai') {
       const ai = new AiPlayer(engine, { level: p.level, strategy: p.strategy, castle: p.castle || 'auto' });
-      const real = ai.strategyName + (ai.castleName && !CASTLES[ai.castleKey].hidden ? `・${ai.castleName}` : '');
+      const real = ai.strategyName + (ai.castleName && !CASTLES[ai.castleKey].hidden && !ai.strategyName.includes(ai.castleName) ? `・${ai.castleName}` : '');
       const stName = p.strategy === 'auto' ? 'ランダム' : real;
       return { ...p, ai, label: `AI ${LEVELS[p.level].name.split(' ')[0]}`, detail: stName, real };
     }

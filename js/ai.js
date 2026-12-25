@@ -44,7 +44,7 @@ export const STRATEGIES = {
   fujii: { name: '藤井システム', ranged: true, attack: ['7g7f', '6g6f', '2h6h', '1g1f', '8h7g'], castle: 'mino' },
 };
 // 細かい戦法（joseki.js の SUB_RULES）。定跡は名前で見分けた手順を使い、外れたら大きな戦法の定跡に戻る。駒組みは大きな戦法と同じ
-const SUB_CASTLE = { chosoku: 'simple', taigokigen: 'simple', ibianaguma: 'ianaguma', furiana: 'fanaguma', migigyoku: 'kaku', koshikake: 'kaku', ichitezon: 'kaku' };
+const SUB_CASTLE = { chosoku: 'simple', taigokigen: 'simple', ibianaguma: 'ianaguma', furiana: 'fanaguma', furimille: 'fmillennium', migigyoku: 'kaku', koshikake: 'kaku', ichitezon: 'kaku' };
 {
   const ordered = {};
   for (const [k, v] of Object.entries(STRATEGIES)) {
@@ -71,6 +71,7 @@ export const CASTLES = {
   gangi: { name: '雁木囲い', side: 'left', moves: ['6g6f', '7i6h', '5g5f', '3i4h', '6h6g', '4h5g', '6i7h', '4i5h', '5i6i'] },
   elmo: { name: 'エルモ囲い', side: 'left', moves: ['5i6h', '6h7h', '7i6h', '6i7i', '4i5h'] },
   millennium: { name: 'ミレニアム', side: 'left', moves: ['5i6h', '6h7h', '7i6h', '7h7i', '8i7g', '7i8i', '6i7h', '6h7i', '4i5h'] },
+  fmillennium: { name: 'ミレニアム', side: 'right', moves: ['5i4h', '6i5h', '4h3h', '1g1f', '3g3f', '3i2h', '2i3g', '3h2i', '4g4f', '4i3i', '5h4h'] },
   simple: { name: '居飛車の簡易な囲い', side: 'left', hidden: true, moves: ['6i7h', '3i4h', '5i6h', '4i5h', '9g9f'] },
   kaku: { name: '角換わりの囲い', side: 'left', hidden: true, moves: ['3i3h', '4g4f', '3h4g', '5i6h', '6h7h'] },
   naka: { name: '中住まい', side: 'left', hidden: true, moves: ['3i3h', '7g7f', '5i5h'] },
@@ -83,6 +84,9 @@ export const castleFits = (strategyKey, castleKey) => {
 
 // 定跡の戦法の印として使える戦法（book.txt の tags と同じ名前）
 const BOOK_TAGS = ['ibisha', 'yagura', 'gangi', 'kakugawari', 'aigakari', 'yokofu', 'shiken', 'sangen', 'naka', 'mukai'];
+
+// 囲いが戦法の名前になっているもの。大きな戦法の定跡に戻るとき、別の囲い（美濃など）になる手は使わない
+const CASTLE_STRATS = ['furimille', 'furiana'];
 
 const PLAN_MAX_PLY = 40; // これより後は駒組みを続けない
 const PLAN_TOL = 30; // 駒組みの手・コンピュータの定跡の手を指すときに許す損（レベルによらず小さく）
@@ -167,7 +171,7 @@ export class AiPlayer {
     const me = pos.turn;
     const best = Math.max(...ms.map((m) => m.ev));
     const width = 20; // 定跡でも評価の低い手（序盤の５二金右など）は選ばない
-    let cands = ms.filter((m) => m.ev >= best - width);
+    let cands = ms.filter((m) => m.ev >= best - width && this.keepsCastle(pos, m.usi));
     // 振り飛車は、定跡の戦法の印に居飛車のような手も混じるので、飛車を振るまでは定跡を使わない
     if (STRATEGIES[this.strategyKey].ranged && !this.rookSwung(pos)) return null;
     {
@@ -201,9 +205,19 @@ export class AiPlayer {
     const ms = fn(pos, this.strategyKey);
     if (ms.length) return ms;
     const base = STRATEGIES[this.strategyKey].base;
-    if (base) return fn(pos, base); // 細かい戦法の手順を外れたら、大きな戦法の定跡で
+    if (base) return fn(pos, base).filter((u) => this.keepsCastle(pos, u)); // 細かい戦法の手順を外れたら、大きな戦法の定跡で
     if (!['elmo', 'millennium', 'migishiken'].includes(this.strategyKey)) return ms;
     return fn(pos, 'ibisha');
+  }
+
+  // 振り飛車ミレニアム・振り飛車穴熊で、右側の玉・金・銀・桂を、その囲いの手順にない升へ動かす手でないか
+  keepsCastle(pos, usi) {
+    if (!CASTLE_STRATS.includes(this.strategyKey) || usi[1] === '*') return true;
+    const u = pos.turn === SENTE ? usi : mirrorUsi(usi);
+    const pc = pos.board[usiToMove(usi).from];
+    if (!pc || !['K', 'G', 'S', 'N'].includes(typeOf(pc))) return true;
+    if (typeOf(pc) !== 'K' && Number(u[0]) > 5 && u.slice(0, 2) !== '6i') return true; // 左側の駒は囲いと関係ない
+    return this.plan.includes(u);
   }
 
   // 人の定跡の手（js/joseki.js）。レベルによらず指す
