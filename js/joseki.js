@@ -17,8 +17,8 @@ import { SUCCESS_LINES } from './joseki_success.js';
 export const LINES = [
   // 相矢倉（24手組）
   { s: 'yagura', g: 'yagura', note: '相矢倉（24手組）', moves: '7g7f 8c8d 7i6h 3c3d 6g6f 7a6b 5g5f 5c5d 3i4h 3a4b 4i5h 4a3b 6i7h 5a4a 5i6i 6a5b 5h6g 7c7d 6h7g 4b3c 8h7i 2b3a 3g3f 4c4d' },
-  // 相矢倉の手順違い（▲７六歩△３四歩▲６八銀△８四歩）
-  { s: 'yagura', g: 'yagura', note: '相矢倉の手順違い（▲７六歩△３四歩▲６八銀△８四歩）', moves: '7g7f 3c3d 7i6h 8c8d' },
+  // 相矢倉の手順違い（▲７六歩△３四歩▲６六歩△８四歩▲６八銀）。角道が開いたまま▲６八銀と上がると△８八角成でただ取りされるので、先に▲６六歩と止める
+  { s: 'yagura', g: 'yagura', note: '相矢倉の手順違い（▲７六歩△３四歩▲６六歩△８四歩▲６八銀）', moves: '7g7f 3c3d 6g6f 8c8d 7i6h' },
   // 先手矢倉 対 後手雁木
   { s: 'yagura', g: 'gangi', note: '先手矢倉 対 後手雁木', moves: '7g7f 8c8d 7i6h 3c3d 6g6f 6c6d 5g5f 7a6b 3i4h 6b6c 4i5h 4c4d 6i7h 3a4b 5h6g 4b4c 5i6i 6a5b 6h7g 4a3b' },
   // 先手雁木 対 後手居飛車
