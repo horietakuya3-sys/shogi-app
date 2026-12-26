@@ -84,6 +84,7 @@ export const LINES = [
   { s: 'sangen', g: 'ibisha', note: '先手三間飛車 対 後手居飛車穴熊', moves: '7g7f 8c8d 6g6f 3c3d 2h7h 7a6b 5i4h 5a4b 4h3h 4b3b 3h2h 2b3c 3i3h 3b2b 1g1f 1a1b 6i5h 2b1a 9g9f 3a2b' },
   // 手順違いで角換わり・相掛かりの本筋に合流する入り口
   { s: 'kakugawari', g: 'kakugawari', note: '手順違いで角換わり・相掛かりの本筋に合流する入り口', moves: '2g2f 8c8d 7g7f' },
+  { s: 'kakugawari', g: 'kakugawari', note: '手順違いで角換わりに合流する入り口（△３四歩には▲２五歩より先に▲７六歩）', moves: '2g2f 3c3d 7g7f' },
   { s: 'yagura', g: 'yagura', note: '手順違いで角換わり・相掛かりの本筋に合流する入り口', moves: '7g7f 8c8d 2g2f 3a4b' },
   // 相矢倉24手組の続き（△６四角▲６八角△４三金右▲７九玉）
   { s: 'yagura', g: 'yagura', note: '相矢倉24手組の続き（△６四角▲６八角△４三金右▲７九玉）', moves: '7g7f 8c8d 7i6h 3c3d 6g6f 7a6b 5g5f 5c5d 3i4h 3a4b 4i5h 4a3b 6i7h 5a4a 5i6i 7c7d 5h6g 6a5b 6h7g 4b3c 8h7i 2b3a 3g3f 4c4d 4h3g 3a6d 7i6h 5b4c 6i7i' },

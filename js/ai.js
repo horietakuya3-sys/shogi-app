@@ -97,6 +97,7 @@ const MID_END = 40; // ここにかけてレベル本来の読みの量と許す
 const OPEN_NODES = 150000; // 序盤の読みの量
 const DEEP_NODES = 300000; // 選んだ手が大きく損していないか確かめるときの読みの量
 const GUARD_EXTRA = 60; // 確かめたときに、許す損をこれ以上超えていたら選び直す
+const WIN_CAP = 2000; // これより大きく勝っているときは、詰み逃しなどで評価値が下がっても悪手とみない（レベルの弱さとして残す）
 const OPEN_TOL = 25; // 序盤に許す損（大きいと７七桂のような筋の悪い手が混じる）
 
 function mirrorUsi(u) {
@@ -229,17 +230,25 @@ export class AiPlayer {
     return ms.length ? ms[Math.floor(Math.random() * ms.length)] : null;
   }
 
-  // 選んだ手を深く読み直して、最善からの損を返す（浅い読みの見落としで大きく損する手を避けるため）。null は中断
-  async deepLoss(pos, mv) {
+  // 選んだ手を深く読み直して、最善からの損と、深い読みでの最善手を返す（浅い読みの見落としで大きく損する手を避けるため）。null は中断
+  async deepCheck(pos, mv) {
     const n = Math.max(DEEP_NODES, (this.cfg.nodes || 0) * 2);
     const a = await this.engine.searchOnce({ sfen: pos.toSfen(), multipv: 1, go: `go nodes ${n}` });
     if (!a) return null;
+    const best = a.lines[0] ? a.lines[0].pv[0] : null;
+    if (best === moveToUsi(mv)) return { loss: 0, best, lossCapped: 0 };
     const p = pos.clone();
     p.applyMove(mv);
     const b = await this.engine.searchOnce({ sfen: p.toSfen(), multipv: 1, go: `go nodes ${n}` });
     if (!b) return null;
-    if (!a.lines[0] || !b.lines[0]) return 0;
-    return value(a.lines[0]) + value(b.lines[0]);
+    if (!a.lines[0] || !b.lines[0]) return { loss: 0, best, lossCapped: 0 };
+    const v0 = value(a.lines[0]), v1 = -value(b.lines[0]);
+    return { loss: v0 - v1, best, lossCapped: Math.min(v0, WIN_CAP) - Math.min(v1, WIN_CAP) };
+  }
+
+  async deepLoss(pos, mv) {
+    const r = await this.deepCheck(pos, mv);
+    return r && r.loss;
   }
 
   // 候補の手が、最善と比べて tol 以内の損か（読み直しが必要なら1回だけ読む）。null は中断
@@ -426,12 +435,19 @@ export class AiPlayer {
     let pick = pool[0];
     for (let i = 0; i < pool.length; i++) { r -= w[i]; if (r <= 0) { pick = pool[i]; break; } }
     const bestLine = lines.find((l) => value(l) === bestV);
+    if (!this.cfg.nodes) return { move: usiToMove(pick.pv[0]) };
+    // 浅い読みで選んだ手は、深く読み直して損が大きすぎたら替える。最善以外の手は浅い読みの最善の手に、
+    // 浅い読みの最善の手そのものが大きな悪手だったとき（v82）は、深い読みの最善の手にする
     if (pick !== bestLine && bestLine) {
-      // 浅い読みで選んだ最善以外の手は、深く読み直して損が大きすぎたら最善の手にする
       const dl = await this.deepLoss(pos, usiToMove(pick.pv[0]));
       if (dl == null) return null;
-      if (dl > tol + GUARD_EXTRA) pick = bestLine;
+      if (dl <= tol + GUARD_EXTRA) return { move: usiToMove(pick.pv[0]) };
+      pick = bestLine;
     }
+    if (this.cfg.nodes * 2 > DEEP_NODES) return { move: usiToMove(pick.pv[0]) }; // Lv7以上は初めから深く読んでいる
+    const c = await this.deepCheck(pos, usiToMove(pick.pv[0]));
+    if (!c) return null;
+    if (c.lossCapped > tol * 2 + GUARD_EXTRA && c.best) return { move: usiToMove(c.best) };
     return { move: usiToMove(pick.pv[0]) };
   }
 }
